@@ -17,6 +17,8 @@ Usage:
   python3 scripts/fetch-github-project-issues.py   # Step 1: fetch GH data
   python3 scripts/sync-github-to-jira.py            # Step 2: sync to Jira
   python3 scripts/sync-github-to-jira.py --dry-run  # Preview without changes
+  python3 scripts/sync-github-to-jira.py --approve all       # Non-interactive: approve all
+  python3 scripts/sync-github-to-jira.py --approve 1,3,5     # Non-interactive: approve specific
 """
 
 import json
@@ -41,6 +43,15 @@ JIRA_API = ""
 JIRA_AGILE_API = ""
 
 DRY_RUN = "--dry-run" in sys.argv
+
+APPROVE = None
+if "--approve" in sys.argv:
+    idx = sys.argv.index("--approve")
+    if idx + 1 < len(sys.argv):
+        APPROVE = sys.argv[idx + 1]
+    else:
+        print(f"\033[91mERROR:\033[0m --approve requires a value: 'all', 'none', or comma-separated numbers (e.g., '1,3,5')")
+        sys.exit(1)
 
 # Module-level state (set in main)
 _jira_creds: dict = {}
@@ -377,7 +388,8 @@ def process_linked_items(items: list[dict], config: dict,
 
 
 def process_new_items(items: list[dict], config: dict,
-                      mappings: list[dict], dry_run: bool) -> tuple[list[str], int, int]:
+                      mappings: list[dict], dry_run: bool,
+                      approve: str | None = None) -> tuple[list[str], int, int]:
     """Present new items for approval and create Jira tickets."""
     if not items:
         return [], 0, 0
@@ -407,13 +419,17 @@ def process_new_items(items: list[dict], config: dict,
         print(f"{YELLOW}DRY RUN:{RESET} Would ask to create {len(items)} Jira tickets{rank_msg}")
         return [f"  {YELLOW}DRY RUN{RESET} {len(items)} items would be proposed"], 0, len(items)
 
-    # Ask for approval
-    print(f"Enter numbers to approve (e.g., '1,3,5'), 'all', or 'none': ", end="")
-    try:
-        response = input().strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return [f"  {YELLOW}SKIP{RESET} User cancelled"], 0, len(items)
+    # Determine approval
+    if approve is not None:
+        response = approve.strip().lower()
+        print(f"{BLUE}AUTO-APPROVE:{RESET} Using pre-approved selection: {approve}")
+    else:
+        print(f"Enter numbers to approve (e.g., '1,3,5'), 'all', or 'none': ", end="")
+        try:
+            response = input().strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return [f"  {YELLOW}SKIP{RESET} User cancelled"], 0, len(items)
 
     if response == "none" or response == "":
         return [f"  {YELLOW}SKIP{RESET} User declined all {len(items)} items"], 0, len(items)
@@ -583,6 +599,11 @@ def main():
 
     config = load_json(CONFIG_FILE)
 
+    if APPROVE is not None and DRY_RUN:
+        print(f"{RED}ERROR:{RESET} --approve and --dry-run are mutually exclusive.")
+        print(f"  Run --dry-run first to preview, then --approve to execute.")
+        sys.exit(1)
+
     # Set module-level Jira URL from config
     global JIRA_BASE, JIRA_API, JIRA_AGILE_API
     JIRA_BASE = config["jira"]["base_url"]
@@ -656,7 +677,7 @@ def main():
     skipped_count = 0
     if categories["new"]:
         actions, created_count, skipped_count = process_new_items(
-            categories["new"], config, mappings, DRY_RUN
+            categories["new"], config, mappings, DRY_RUN, APPROVE
         )
         all_actions.extend(actions)
         for a in actions:
