@@ -130,7 +130,8 @@ def jira_get_issue(key: str, fields: list[str]) -> dict | None:
 def jira_create_issue(project: str, issue_type: str, summary: str,
                       description: str, assignee_id: str | None = None,
                       labels: list[str] | None = None,
-                      sprint_id: int | None = None) -> dict | None:
+                      sprint_id: int | None = None,
+                      github_url: str | None = None) -> dict | None:
     """Create a new Jira issue."""
     fields = {
         "project": {"key": project},
@@ -153,6 +154,8 @@ def jira_create_issue(project: str, issue_type: str, summary: str,
         fields["labels"] = labels
     if sprint_id:
         fields["customfield_10020"] = sprint_id
+    if github_url:
+        fields["customfield_10747"] = github_url  # GitHub Issue URL field
 
     return jira_request("issue", method="POST", data={"fields": fields})
 
@@ -215,29 +218,29 @@ def find_mapping(mappings: list[dict], github_url: str) -> dict | None:
 def search_jira_for_match(item: dict) -> str | None:
     """Search Jira for an existing ticket matching a GitHub issue.
 
-    Three search strategies to avoid duplicates:
-    1. Summary matches our naming convention [repo#number]
-    2. github-sync label + issue number in summary
-    3. GitHub URL appears in description (catches manually created tickets)
+    Three search strategies (in order of reliability):
+    1. GitHub Issue field (customfield_10747) matches the URL - most reliable
+    2. Summary matches our naming convention [repo#number]
+    3. github-sync label + issue number in summary
     """
     repo_short = item["repo"].split("/")[1]
     number = item["number"]
     github_url = item["url"]
 
-    # Strategy 1: Search by our naming convention
+    # Strategy 1: Search by GitHub Issue URL field (most reliable)
+    jql = f'project = MTA AND cf[10747] = "{github_url}"'
+    results = jira_search(jql, ["summary", "status"], max_results=1)
+    if results:
+        return results[0]["key"]
+
+    # Strategy 2: Search by our naming convention
     jql = f'project = MTA AND summary ~ "[{repo_short}#{number}]"'
     results = jira_search(jql, ["summary", "status"], max_results=1)
     if results:
         return results[0]["key"]
 
-    # Strategy 2: Search by github-sync label + issue number
+    # Strategy 3: Search by github-sync label + issue number
     jql = f'project = MTA AND labels = "github-sync" AND summary ~ "#{number}"'
-    results = jira_search(jql, ["summary", "status"], max_results=1)
-    if results:
-        return results[0]["key"]
-
-    # Strategy 3: Search for GitHub URL in description (catches manual tickets)
-    jql = f'project = MTA AND description ~ "{github_url}"'
     results = jira_search(jql, ["summary", "status"], max_results=1)
     if results:
         return results[0]["key"]
@@ -429,6 +432,7 @@ def process_new_items(items: list[dict], config: dict,
                 assignee_id=assignee_id,
                 labels=["github-sync", "konveyor"],
                 sprint_id=sprint_id,
+                github_url=item["url"],
             )
 
             if result and "key" in result:
