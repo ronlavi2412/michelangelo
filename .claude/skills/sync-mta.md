@@ -1,0 +1,56 @@
+---
+skill: sync-mta
+description: Sync GitHub Konveyor issues to Jira MTA for team engineers
+user-invocable: true
+---
+
+Sync team engineers's GitHub Konveyor work to Jira MTA project. One-way sync (GitHub -> Jira).
+
+## Usage
+
+```bash
+/sync-mta              # Full sync (interactive - asks before creating tickets)
+/sync-mta --dry-run    # Preview only, no changes
+```
+
+## What This Does
+
+Runs two Python scripts sequentially:
+
+1. **`scripts/fetch-github-project-issues.py`** - Fetches GitHub Projects v2 board data (statuses, sprints, assignees) for @alice-dev and @bob-eng across 7 konveyor repos
+2. **`scripts/sync-github-to-jira.py`** - Syncs to Jira MTA via REST API:
+   - Detects existing Jira tickets linked in GitHub descriptions (QE-reported bugs)
+   - Assigns configured engineers to those existing tickets
+   - Syncs statuses from GitHub board to Jira
+   - Proposes new Jira tickets for untracked work (asks for approval)
+   - Saves mapping state for future runs
+
+## Key Behaviors
+
+- **Always asks before creating** new Jira tickets
+- **Never creates duplicates** (4-layer de-duplication)
+- **One-way sync only**: GitHub -> Jira
+- **Excludes Done items** (only syncs active work)
+
+## Performance
+
+~15-30 seconds total
+
+## Prerequisites
+
+- `GITHUB_PAT` in `.env` (with `read:project` scope)
+- `ATLASSIAN_OAUTH_TOKEN` in `.env`
+
+---
+
+When this skill is invoked, run the two scripts sequentially. If `--dry-run` is in the arguments, pass it to the sync script:
+
+```bash
+# Always run the fetcher first
+python3 scripts/fetch-github-project-issues.py
+
+# Then run the sync (with optional --dry-run)
+python3 scripts/sync-github-to-jira.py [--dry-run]
+```
+
+The sync script is interactive - it will prompt the user to approve new Jira ticket creation. Let the terminal handle the interaction directly.

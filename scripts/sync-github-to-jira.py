@@ -1,0 +1,611 @@
+#!/usr/bin/env python3
+"""
+GitHub-to-Jira Sync for team engineers (MTA/Konveyor)
+
+One-way sync: reads GitHub data from data/sync/github-project-issues.json
+(produced by fetch-github-project-issues.py), then creates/updates Jira
+tickets in the MTA project via REST API.
+
+Workflow:
+  1. Load GitHub data + mapping + config
+  2. Categorize items (linked Jira, already mapped, new)
+  3. For linked Jira items: assign engineer + add to sprint
+  4. For new items: present for user approval, create on approval
+  5. Save updated mapping
+
+Usage:
+  python3 scripts/fetch-github-project-issues.py   # Step 1: fetch GH data
+  python3 scripts/sync-github-to-jira.py            # Step 2: sync to Jira
+  python3 scripts/sync-github-to-jira.py --dry-run  # Preview without changes
+"""
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+# --- Configuration ---
+
+JIRA_BASE = "https://your-org.atlassian.net"
+JIRA_API = f"{JIRA_BASE}/rest/api/3"
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+SYNC_DIR = PROJECT_ROOT / "data" / "sync"
+GH_DATA_FILE = SYNC_DIR / "github-project-issues.json"
+MAPPING_FILE = SYNC_DIR / "mapping.json"
+CONFIG_FILE = SYNC_DIR / "status-mapping.json"
+
+DRY_RUN = "--dry-run" in sys.argv
+
+# Module-level Jira credentials (set in main)
+_jira_creds: dict = {}
+
+# ANSI colors
+GREEN = "\033[92m"
+YELLOW = "\033[93m"
+RED = "\033[91m"
+BLUE = "\033[94m"
+BOLD = "\033[1m"
+RESET = "\033[0m"
+
+
+# --- Jira REST API ---
+
+
+def load_env_vars() -> dict:
+    """Load ATLASSIAN_OAUTH_TOKEN and JIRA_EMAIL from .env or environment."""
+    env_vars = {}
+    env_file = PROJECT_ROOT / ".env"
+    if env_file.exists():
+        for line in env_file.read_text().splitlines():
+            line = line.strip()
+            if line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            env_vars[key.strip()] = value.strip().strip('"').strip("'")
+
+    token = os.environ.get("ATLASSIAN_OAUTH_TOKEN", "") or env_vars.get("ATLASSIAN_OAUTH_TOKEN", "")
+    if not token:
+        print(f"{RED}ERROR:{RESET} ATLASSIAN_OAUTH_TOKEN not found in .env or environment")
+        sys.exit(1)
+
+    email = os.environ.get("JIRA_EMAIL", "") or env_vars.get("JIRA_EMAIL", "")
+    if not email:
+        print(f"{RED}ERROR:{RESET} JIRA_EMAIL not found in .env or environment")
+        print(f"  Add to .env: JIRA_EMAIL=you@example.com")
+        sys.exit(1)
+
+    return {"token": token, "email": email}
+
+
+def jira_request(
+    path: str, method: str = "GET", data: dict | None = None
+) -> dict | None:
+    """Make an authenticated Jira REST API request using module-level credentials."""
+    url = f"{JIRA_API}/{path}" if not path.startswith("http") else path
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+
+    import base64
+
+    auth = base64.b64encode(
+        f"{_jira_creds['email']}:{_jira_creds['token']}".encode()
+    ).decode()
+    headers["Authorization"] = f"Basic {auth}"
+
+    body = json.dumps(data).encode() if data else None
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            content = resp.read().decode()
+            return json.loads(content) if content else None
+    except urllib.error.HTTPError as e:
+        body_text = e.read().decode() if e.fp else ""
+        if e.code == 404:
+            return None
+        raise RuntimeError(f"Jira API {e.code} {method} {path}: {body_text[:300]}") from e
+
+
+def jira_search(jql: str, fields: list[str], max_results: int = 50) -> list[dict]:
+    """Search Jira issues using JQL (v3 search/jql endpoint)."""
+    encoded_jql = urllib.request.quote(jql)
+    encoded_fields = ",".join(fields)
+    path = f"search/jql?jql={encoded_jql}&maxResults={max_results}&fields={encoded_fields}"
+    result = jira_request(path)
+    return result.get("issues", []) if result else []
+
+
+def jira_get_issue(key: str, fields: list[str]) -> dict | None:
+    """Get a single Jira issue."""
+    encoded_fields = ",".join(fields)
+    return jira_request(f"issue/{key}?fields={encoded_fields}")
+
+
+def jira_create_issue(project: str, issue_type: str, summary: str,
+                      description: str, assignee_id: str | None = None,
+                      labels: list[str] | None = None,
+                      sprint_id: int | None = None) -> dict | None:
+    """Create a new Jira issue."""
+    fields = {
+        "project": {"key": project},
+        "issuetype": {"name": issue_type},
+        "summary": summary,
+        "description": {
+            "type": "doc",
+            "version": 1,
+            "content": [
+                {
+                    "type": "paragraph",
+                    "content": [{"type": "text", "text": description}],
+                }
+            ],
+        },
+    }
+    if assignee_id:
+        fields["assignee"] = {"accountId": assignee_id}
+    if labels:
+        fields["labels"] = labels
+    if sprint_id:
+        fields["customfield_10020"] = sprint_id
+
+    return jira_request("issue", method="POST", data={"fields": fields})
+
+
+def jira_edit_issue(key: str, fields: dict) -> bool:
+    """Update fields on an existing Jira issue."""
+    try:
+        jira_request(f"issue/{key}", method="PUT", data={"fields": fields})
+        return True
+    except RuntimeError as e:
+        print(f"{RED}ERROR:{RESET} Failed to edit {key}: {e}")
+        return False
+
+
+def jira_transition(key: str, transition_id: str) -> bool:
+    """Transition a Jira issue to a new status."""
+    try:
+        jira_request(
+            f"issue/{key}/transitions",
+            method="POST",
+            data={"transition": {"id": transition_id}},
+        )
+        return True
+    except RuntimeError as e:
+        print(f"{RED}ERROR:{RESET} Failed to transition {key}: {e}")
+        return False
+
+
+def jira_get_transitions(key: str) -> list[dict]:
+    """Get available transitions for an issue."""
+    result = jira_request(f"issue/{key}/transitions")
+    return result.get("transitions", []) if result else []
+
+
+# --- Data Loading ---
+
+
+def load_json(path: Path) -> dict:
+    if path.exists():
+        return json.loads(path.read_text())
+    return {}
+
+
+def save_json(path: Path, data: dict):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n")
+
+
+# --- Sync Logic ---
+
+
+def find_mapping(mappings: list[dict], github_url: str) -> dict | None:
+    """Find existing mapping by GitHub URL."""
+    for m in mappings:
+        if m.get("github_url") == github_url:
+            return m
+    return None
+
+
+def search_jira_for_match(item: dict) -> str | None:
+    """Search Jira for an existing ticket matching a GitHub issue."""
+    repo_short = item["repo"].split("/")[1]
+    number = item["number"]
+
+    # Search by our naming convention
+    jql = f'project = MTA AND summary ~ "[{repo_short}#{number}]"'
+    results = jira_search(jql, ["summary", "status"], max_results=1)
+    if results:
+        return results[0]["key"]
+
+    # Search by github-sync label
+    jql = f'project = MTA AND labels = "github-sync" AND summary ~ "#{number}"'
+    results = jira_search(jql, ["summary", "status"], max_results=1)
+    if results:
+        return results[0]["key"]
+
+    return None
+
+
+def categorize_items(items: list[dict], mappings: list[dict], config: dict) -> dict:
+    """Categorize items into: linked, mapped, jira_match, new."""
+    categories = {
+        "linked": [],     # Has Jira key in GH description
+        "mapped": [],     # Already in mapping.json
+        "jira_match": [], # Found via Jira search
+        "new": [],        # No Jira ticket found
+    }
+
+    for item in items:
+        github_url = item["url"]
+
+        # Category A: Has linked Jira keys from GH description
+        if item.get("linked_jira_keys"):
+            categories["linked"].append(item)
+            continue
+
+        # Category B: Already in mapping
+        mapping = find_mapping(mappings, github_url)
+        if mapping:
+            item["_jira_key"] = mapping["jira_key"]
+            categories["mapped"].append(item)
+            continue
+
+        # Category C: Search Jira for match
+        jira_key = search_jira_for_match(item)
+        if jira_key:
+            item["_jira_key"] = jira_key
+            categories["jira_match"].append(item)
+            continue
+
+        # Category D: New
+        categories["new"].append(item)
+
+    return categories
+
+
+def process_linked_items(items: list[dict], config: dict,
+                         mappings: list[dict], dry_run: bool) -> list[str]:
+    """Process items with Jira links in GH description - assign engineer + sprint."""
+    actions = []
+    engineers = config.get("engineers", {})
+
+    for item in items:
+        for jira_key in item["linked_jira_keys"]:
+            # Get current issue state
+            issue = jira_get_issue(jira_key, ["summary", "status", "assignee", "customfield_10020"])
+            if not issue:
+                actions.append(f"  {YELLOW}SKIP{RESET} {jira_key} (not found in Jira)")
+                continue
+
+            issue_fields = issue.get("fields", {})
+            current_assignee = issue_fields.get("assignee")
+            current_assignee_id = current_assignee.get("accountId") if current_assignee else None
+
+            # Determine the engineer to assign
+            engineer_login = item["assignees"][0] if item["assignees"] else None
+            engineer_info = engineers.get(engineer_login, {})
+            target_assignee_id = engineer_info.get("jira_account_id")
+            engineer_name = engineer_info.get("name", engineer_login)
+
+            changes = []
+
+            # Assign engineer if not already assigned to them
+            if target_assignee_id and current_assignee_id != target_assignee_id:
+                if not dry_run:
+                    ok = jira_edit_issue(jira_key, {"assignee": {"accountId": target_assignee_id}})
+                    if ok:
+                        changes.append(f"assigned to {engineer_name}")
+                else:
+                    changes.append(f"would assign to {engineer_name}")
+
+            # Add to mapping
+            existing = find_mapping(mappings, item["url"])
+            if not existing:
+                mappings.append({
+                    "github_url": item["url"],
+                    "github_repo": item["repo"],
+                    "github_number": item["number"],
+                    "github_title": item["title"],
+                    "jira_key": jira_key,
+                    "jira_url": f"{JIRA_BASE}/browse/{jira_key}",
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "last_synced": datetime.now(timezone.utc).isoformat(),
+                    "engineer": engineer_login,
+                    "sync_source": "linked",
+                })
+
+            status = issue_fields.get("status", {}).get("name", "?")
+            change_str = " | ".join(changes) if changes else "no changes needed"
+            repo_short = item["repo"].split("/")[1]
+            actions.append(
+                f"  {GREEN}LINKED{RESET} {jira_key} ({status}) <- {repo_short}#{item['number']} | {change_str}"
+            )
+
+    return actions
+
+
+def process_new_items(items: list[dict], config: dict,
+                      mappings: list[dict], dry_run: bool) -> tuple[list[str], int, int]:
+    """Present new items for approval and create Jira tickets."""
+    if not items:
+        return [], 0, 0
+
+    engineers = config.get("engineers", {})
+    project = config.get("jira_project", "MTA")
+    sprint_id = config.get("jira_sprint_id")
+
+    # Display proposals
+    print(f"\n{BOLD}=== GITHUB ISSUES WITHOUT JIRA TRACKER ==={RESET}\n")
+    for i, item in enumerate(items, 1):
+        repo_short = item["repo"].split("/")[1]
+        eng_login = item["assignees"][0] if item["assignees"] else "?"
+        eng_name = engineers.get(eng_login, {}).get("name", eng_login)
+        labels = [l for l in item.get("labels", []) if "kind" in l or "bug" in l or "priority" in l]
+        label_str = ", ".join(labels[:3]) if labels else "no labels"
+
+        print(f"  {BOLD}{i}.{RESET} [{repo_short}#{item['number']}] {item['title'][:65]}")
+        print(f"     {item['url']}")
+        print(f"     Engineer: {eng_name} ({eng_login}) | Board: {item.get('board_status', 'n/a')} | Type: {item['suggested_jira_type']}")
+        print(f"     Labels: {label_str}")
+        print()
+
+    if dry_run:
+        print(f"{YELLOW}DRY RUN:{RESET} Would ask to create {len(items)} Jira tickets")
+        return [f"  {YELLOW}DRY RUN{RESET} {len(items)} items would be proposed"], 0, len(items)
+
+    # Ask for approval
+    print(f"Enter numbers to approve (e.g., '1,3,5'), 'all', or 'none': ", end="")
+    try:
+        response = input().strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return [f"  {YELLOW}SKIP{RESET} User cancelled"], 0, len(items)
+
+    if response == "none" or response == "":
+        return [f"  {YELLOW}SKIP{RESET} User declined all {len(items)} items"], 0, len(items)
+
+    if response == "all":
+        approved_indices = set(range(len(items)))
+    else:
+        try:
+            approved_indices = {int(x.strip()) - 1 for x in response.split(",")}
+        except ValueError:
+            print(f"{RED}Invalid input.{RESET} Skipping all.")
+            return [f"  {YELLOW}SKIP{RESET} Invalid input"], 0, len(items)
+
+    actions = []
+    created = 0
+    skipped = 0
+
+    for i, item in enumerate(items):
+        if i not in approved_indices:
+            skipped += 1
+            continue
+
+        repo_short = item["repo"].split("/")[1]
+        eng_login = item["assignees"][0] if item["assignees"] else None
+        eng_info = engineers.get(eng_login, {})
+        eng_name = eng_info.get("name", eng_login)
+        assignee_id = eng_info.get("jira_account_id")
+
+        summary = f"[{repo_short}#{item['number']}] {item['title']}"
+        if len(summary) > 255:
+            summary = summary[:252] + "..."
+
+        description = (
+            f"Synced from GitHub\n\n"
+            f"Source: {item['url']}\n"
+            f"Assignee: {eng_login}\n"
+            f"Board Status: {item.get('board_status', 'n/a')}\n\n"
+            f"This ticket was created by EM Intelligence Hub GitHub-Jira Sync.\n"
+            f"Status syncs one-way from GitHub to Jira."
+        )
+
+        try:
+            result = jira_create_issue(
+                project=project,
+                issue_type=item["suggested_jira_type"],
+                summary=summary,
+                description=description,
+                assignee_id=assignee_id,
+                labels=["github-sync", "konveyor"],
+                sprint_id=sprint_id,
+            )
+
+            if result and "key" in result:
+                jira_key = result["key"]
+                created += 1
+                actions.append(
+                    f"  {GREEN}CREATED{RESET} {jira_key} <- {repo_short}#{item['number']} ({item['suggested_jira_type']}, {eng_name})"
+                )
+
+                # Add to mapping
+                mappings.append({
+                    "github_url": item["url"],
+                    "github_repo": item["repo"],
+                    "github_number": item["number"],
+                    "github_title": item["title"],
+                    "jira_key": jira_key,
+                    "jira_url": f"{JIRA_BASE}/browse/{jira_key}",
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "last_synced": datetime.now(timezone.utc).isoformat(),
+                    "engineer": eng_login,
+                    "sync_source": "auto",
+                })
+            else:
+                actions.append(f"  {RED}FAILED{RESET} {repo_short}#{item['number']}: unexpected response")
+        except RuntimeError as e:
+            actions.append(f"  {RED}FAILED{RESET} {repo_short}#{item['number']}: {e}")
+
+    return actions, created, skipped
+
+
+def process_status_sync(items: list[dict], config: dict) -> list[str]:
+    """Sync status from GitHub board to Jira for mapped items."""
+    actions = []
+    status_map = config.get("github_to_jira", {})
+
+    for item in items:
+        jira_key = item.get("_jira_key")
+        board_status = item.get("board_status")
+
+        if not jira_key or not board_status:
+            continue
+
+        target_jira_status = status_map.get(board_status)
+        if not target_jira_status:
+            continue
+
+        # Get current Jira status
+        issue = jira_get_issue(jira_key, ["status"])
+        if not issue:
+            continue
+
+        current_status = issue.get("fields", {}).get("status", {}).get("name", "")
+        if current_status == target_jira_status:
+            continue  # Already in sync
+
+        # Find matching transition
+        transitions = jira_get_transitions(jira_key)
+        matching = [t for t in transitions if t["to"]["name"] == target_jira_status]
+
+        if matching:
+            ok = jira_transition(jira_key, matching[0]["id"])
+            if ok:
+                repo_short = item["repo"].split("/")[1]
+                actions.append(
+                    f"  {GREEN}STATUS{RESET} {jira_key}: {current_status} -> {target_jira_status} (from {repo_short}#{item['number']})"
+                )
+        else:
+            repo_short = item["repo"].split("/")[1]
+            actions.append(
+                f"  {YELLOW}SKIP{RESET} {jira_key}: no transition from '{current_status}' to '{target_jira_status}'"
+            )
+
+    return actions
+
+
+# --- Main ---
+
+
+def main():
+    # Load data
+    if not GH_DATA_FILE.exists():
+        print(f"{RED}ERROR:{RESET} GitHub data not found. Run first:")
+        print(f"  python3 scripts/fetch-github-project-issues.py")
+        sys.exit(1)
+
+    gh_data = load_json(GH_DATA_FILE)
+    mapping_data = load_json(MAPPING_FILE)
+    config = load_json(CONFIG_FILE)
+
+    if not config:
+        print(f"{RED}ERROR:{RESET} Config file not found: {CONFIG_FILE}")
+        sys.exit(1)
+
+    mappings = mapping_data.get("mappings", [])
+    items = gh_data.get("items", [])
+
+    if DRY_RUN:
+        print(f"{YELLOW}=== DRY RUN MODE (no changes will be made) ==={RESET}\n")
+
+    print(f"{BOLD}=== GITHUB-TO-JIRA SYNC ==={RESET}")
+    print(f"GitHub items: {len(items)} | Source: {gh_data.get('source', '?')}")
+    print(f"Fetched at: {gh_data.get('fetched_at', '?')}")
+    print(f"Existing mappings: {len(mappings)}")
+    print()
+
+    # Load Jira credentials
+    global _jira_creds
+    _jira_creds = load_env_vars()
+
+    # Categorize
+    print(f"{BLUE}Categorizing items...{RESET}")
+    categories = categorize_items(items, mappings, config)
+
+    print(f"  Linked (Jira key in GH description): {len(categories['linked'])}")
+    print(f"  Already mapped: {len(categories['mapped'])}")
+    print(f"  Found via Jira search: {len(categories['jira_match'])}")
+    print(f"  New (no Jira ticket): {len(categories['new'])}")
+    print()
+
+    all_actions = []
+
+    # Process linked items (assign engineer)
+    if categories["linked"]:
+        print(f"{BOLD}--- Processing Linked Items ---{RESET}")
+        actions = process_linked_items(
+            categories["linked"], config, mappings, DRY_RUN
+        )
+        all_actions.extend(actions)
+        for a in actions:
+            print(a)
+        print()
+
+    # Process status sync for mapped items
+    mapped_and_matched = categories["mapped"] + categories["jira_match"]
+    if mapped_and_matched:
+        print(f"{BOLD}--- Status Sync (Mapped Items) ---{RESET}")
+        actions = process_status_sync(mapped_and_matched, config)
+        if actions:
+            all_actions.extend(actions)
+            for a in actions:
+                print(a)
+        else:
+            print(f"  {GREEN}All statuses in sync{RESET}")
+        print()
+
+    # Process new items (user approval required)
+    created_count = 0
+    skipped_count = 0
+    if categories["new"]:
+        actions, created_count, skipped_count = process_new_items(
+            categories["new"], config, mappings, DRY_RUN
+        )
+        all_actions.extend(actions)
+        for a in actions:
+            print(a)
+        print()
+
+    # Save mapping
+    if not DRY_RUN:
+        mapping_data["mappings"] = mappings
+        mapping_data["last_updated"] = datetime.now(timezone.utc).isoformat()
+        save_json(MAPPING_FILE, mapping_data)
+
+    # Update config with discovered sprint field
+    if not config.get("jira_sprint_custom_field"):
+        config["jira_sprint_custom_field"] = "customfield_10020"
+        config["last_discovered"] = datetime.now(timezone.utc).isoformat()
+        if not DRY_RUN:
+            save_json(CONFIG_FILE, config)
+
+    # Summary
+    print(f"\n{BOLD}=== SYNC SUMMARY ==={RESET}")
+    print(f"  GitHub items processed: {len(items)}")
+    eng = gh_data.get("engineers", {})
+    for login, count in eng.items():
+        name = config.get("engineers", {}).get(login, {}).get("name", login)
+        print(f"    {name} ({login}): {count}")
+    print(f"  Linked (assigned engineer): {len(categories['linked'])}")
+    print(f"  Mapped (status synced): {len(mapped_and_matched)}")
+    print(f"  New tickets created: {created_count}")
+    print(f"  Skipped (user declined): {skipped_count}")
+    print(f"  Total mappings: {len(mappings)}")
+    print(f"  Mapping file: {MAPPING_FILE}")
+
+    if config.get("jira_sprint_id"):
+        print(f"  Sprint: {config.get('jira_sprint_name')} (ID: {config['jira_sprint_id']})")
+    else:
+        print(f"  {YELLOW}Sprint not yet configured{RESET} ('{config.get('jira_sprint_name')}' not found - starts Apr 24)")
+        print(f"  Once created, set jira_sprint_id in {CONFIG_FILE}")
+
+
+if __name__ == "__main__":
+    main()

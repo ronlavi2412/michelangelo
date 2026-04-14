@@ -1,0 +1,27 @@
+{
+  "description": "GitHub Projects v2 board status -> Jira status mapping",
+  "github_to_jira": {
+    "📋 Backlog": "To Do",
+    "🔖 Ready": "To Do",
+    "🏗 In progress": "In Progress",
+    "✅ Done": "Done"
+  },
+  "excluded_github_statuses": ["Backlog (rulesets)", "Testing"],
+  "sync_done_items": false,
+  "jira_project": "MTA",
+  "jira_sprint_name": "MIG-NET-Frontend Sprint 1",
+  "jira_sprint_board_id": 11806,
+  "jira_sprint_id": null,
+  "jira_sprint_custom_field": null,
+  "engineers": {
+    "alice-dev": {
+      "name": "Alice Developer",
+      "jira_account_id": "000000:00000000-0000-0000-0000-000000000000"
+    },
+    "bob-eng": {
+      "name": "Bob Engineer",
+      "jira_account_id": "000000:00000000-0000-0000-0000-000000000001"
+    }
+  },
+  "last_discovered": null
+}

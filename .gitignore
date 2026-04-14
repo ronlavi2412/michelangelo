@@ -1,0 +1,4 @@
+.env
+__pycache__/
+*.pyc
+data/sync/github-project-issues.json

@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""
+Fetch GitHub Issues for team engineers from Konveyor Repos
+
+Collects open issues assigned to alice-dev (Scott) and bob-eng (Radek)
+across Konveyor repositories. Attempts GitHub Projects v2 GraphQL query
+first (requires read:project PAT scope), falls back to REST search.
+
+Output: data/sync/github-project-issues.json
+
+Usage: python3 scripts/fetch-github-project-issues.py [--verbose]
+"""
+
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+# --- Configuration ---
+
+GITHUB_API = "https://api.github.com"
+GITHUB_GRAPHQL = "https://api.github.com/graphql"
+
+ORG = "konveyor"
+PROJECT_NUMBER = 67
+
+TARGET_REPOS = [
+    "konveyor/tackle2-hub",
+    "konveyor/tackle2-ui",
+    "konveyor/tackle2-seed",
+    "konveyor/tackle2-addon",
+    "konveyor/tackle2-addon-analyzer",
+    "konveyor/tackle2-addon-platform",
+    "konveyor/operator",
+]
+
+TARGET_ASSIGNEES = ["alice-dev", "bob-eng"]
+
+# Board statuses to exclude from sync (exact match including emoji)
+EXCLUDED_STATUSES = {"Backlog (rulesets)", "Testing", "✅ Done"}
+
+# Jira reference patterns (both old server and new cloud URLs)
+JIRA_KEY_PATTERN = re.compile(r"\b(MTA|MTV|OCPBUGS|CNV)-\d+\b")
+JIRA_URL_PATTERNS = [
+    re.compile(r"https://your-org\.atlassian\.net/browse/([\w]+-\d+)"),
+    re.compile(r"https://legacy-jira\.example\.com/browse/([\w]+-\d+)"),
+]
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+OUTPUT_DIR = PROJECT_ROOT / "data" / "sync"
+OUTPUT_FILE = OUTPUT_DIR / "github-project-issues.json"
+
+VERBOSE = "--verbose" in sys.argv or "-v" in sys.argv
+
+# ANSI colors
+GREEN = "\033[92m"
+YELLOW = "\033[93m"
+RED = "\033[91m"
+BLUE = "\033[94m"
+RESET = "\033[0m"
+
+
+def log(msg: str, level: str = "INFO"):
+    if level == "ERROR":
+        print(f"{RED}ERROR:{RESET} {msg}", file=sys.stderr)
+    elif level == "WARN":
+        print(f"{YELLOW}WARN:{RESET} {msg}", file=sys.stderr)
+    elif VERBOSE:
+        if level == "OK":
+            print(f"{GREEN}OK:{RESET} {msg}")
+        else:
+            print(f"{BLUE}INFO:{RESET} {msg}")
+
+
+def load_github_pat() -> str:
+    """Load GITHUB_PAT from .env file or environment."""
+    # Check environment first
+    pat = os.environ.get("GITHUB_PAT", "")
+    if pat:
+        return pat
+
+    # Try .env file
+    env_file = PROJECT_ROOT / ".env"
+    if env_file.exists():
+        for line in env_file.read_text().splitlines():
+            line = line.strip()
+            if line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            if key.strip() == "GITHUB_PAT":
+                return value.strip().strip('"').strip("'")
+
+    print(f"{RED}ERROR:{RESET} GITHUB_PAT not found in environment or .env file")
+    sys.exit(1)
+
+
+def github_request(url: str, pat: str, data: dict | None = None) -> dict:
+    """Make an authenticated GitHub API request."""
+    headers = {
+        "Authorization": f"bearer {pat}",
+        "Accept": "application/vnd.github.v3+json",
+    }
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(data).encode(),
+            headers=headers,
+            method="POST",
+        )
+    else:
+        req = urllib.request.Request(url, headers=headers)
+
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        body = e.read().decode() if e.fp else ""
+        raise RuntimeError(f"GitHub API {e.code}: {body[:500]}") from e
+
+
+def extract_jira_keys(text: str | None) -> list[str]:
+    """Extract Jira ticket keys from text (body, comments)."""
+    if not text:
+        return []
+    keys = set()
+    # Match bare keys like MTA-1234
+    for m in JIRA_KEY_PATTERN.finditer(text):
+        keys.add(m.group(0))
+    # Match full URLs (both old and new Jira)
+    for pattern in JIRA_URL_PATTERNS:
+        for m in pattern.finditer(text):
+            keys.add(m.group(1))
+    return sorted(keys)
+
+
+def infer_issue_type(labels: list[str]) -> str:
+    """Infer Jira issue type from GitHub labels."""
+    label_set = {l.lower() for l in labels}
+    if any("bug" in l for l in label_set):
+        return "Bug"
+    if any(k in l for l in label_set for k in ("enhancement", "feature", "story")):
+        return "Story"
+    return "Story"  # default
+
+
+# --- Projects v2 GraphQL ---
+
+PROJECTS_V2_QUERY = """
+query($org: String!, $projectNumber: Int!, $cursor: String) {
+  organization(login: $org) {
+    projectV2(number: $projectNumber) {
+      title
+      items(first: 100, after: $cursor) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          content {
+            ... on Issue {
+              number
+              title
+              state
+              url
+              body
+              repository { nameWithOwner }
+              assignees(first: 10) { nodes { login } }
+              labels(first: 20) { nodes { name } }
+            }
+            ... on PullRequest {
+              number
+              title
+              state
+              url
+              body
+              repository { nameWithOwner }
+              assignees(first: 10) { nodes { login } }
+              labels(first: 20) { nodes { name } }
+              closingIssuesReferences(first: 5) {
+                nodes { number url }
+              }
+            }
+          }
+          fieldValues(first: 20) {
+            nodes {
+              ... on ProjectV2ItemFieldSingleSelectValue {
+                name
+                field { ... on ProjectV2SingleSelectField { name } }
+              }
+              ... on ProjectV2ItemFieldIterationValue {
+                title
+                startDate
+                duration
+                field { ... on ProjectV2IterationField { name } }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def fetch_projects_v2(pat: str) -> list[dict] | None:
+    """Try to fetch items from GitHub Projects v2 via GraphQL.
+
+    Returns None if the project is not accessible (PAT lacks read:project scope).
+    """
+    log("Attempting GitHub Projects v2 GraphQL query...")
+    all_items = []
+    cursor = None
+
+    while True:
+        variables = {"org": ORG, "projectNumber": PROJECT_NUMBER, "cursor": cursor}
+        try:
+            result = github_request(
+                GITHUB_GRAPHQL, pat, {"query": PROJECTS_V2_QUERY, "variables": variables}
+            )
+        except RuntimeError as e:
+            log(f"GraphQL request failed: {e}", "WARN")
+            return None
+
+        if "errors" in result:
+            log(f"GraphQL errors: {result['errors']}", "WARN")
+            return None
+
+        project = result.get("data", {}).get("organization", {}).get("projectV2")
+        if project is None:
+            log(
+                "Projects v2 returned null. PAT likely needs 'read:project' scope.",
+                "WARN",
+            )
+            return None
+
+        log(f"Project: {project.get('title', 'unknown')}", "OK")
+        items_data = project.get("items", {})
+        nodes = items_data.get("nodes", [])
+
+        for node in nodes:
+            if node is None:
+                continue
+            content = node.get("content")
+            if content is None:
+                continue
+
+            # Extract field values (Status, Sprint)
+            board_status = None
+            sprint = None
+            for fv in node.get("fieldValues", {}).get("nodes", []):
+                if fv is None:
+                    continue
+                field = fv.get("field", {})
+                field_name = field.get("name", "")
+                if field_name == "Status":
+                    board_status = fv.get("name")
+                elif field_name == "Sprint":
+                    sprint = fv.get("title")
+
+            # Determine type
+            is_pr = "closingIssuesReferences" in content
+            content_type = "PullRequest" if is_pr else "Issue"
+
+            # For PRs, check if linked to an issue (skip if so)
+            linked_issues = []
+            if is_pr:
+                refs = content.get("closingIssuesReferences", {}).get("nodes", [])
+                linked_issues = [r.get("number") for r in refs if r]
+
+            repo = content.get("repository", {}).get("nameWithOwner", "")
+            assignees = [a["login"] for a in content.get("assignees", {}).get("nodes", []) if a]
+            labels = [l["name"] for l in content.get("labels", {}).get("nodes", []) if l]
+            body = content.get("body", "") or ""
+
+            all_items.append({
+                "github_node_id": node.get("id", ""),
+                "number": content.get("number"),
+                "title": content.get("title", ""),
+                "type": content_type,
+                "state": content.get("state", ""),
+                "url": content.get("url", ""),
+                "repo": repo,
+                "assignees": assignees,
+                "board_status": board_status,
+                "sprint": sprint,
+                "labels": labels,
+                "linked_jira_keys": extract_jira_keys(body),
+                "linked_issues": linked_issues,
+                "suggested_jira_type": infer_issue_type(labels),
+            })
+
+        page_info = items_data.get("pageInfo", {})
+        if page_info.get("hasNextPage"):
+            cursor = page_info.get("endCursor")
+            log(f"Fetching next page (cursor: {cursor[:20]}...)")
+        else:
+            break
+
+    log(f"Projects v2: fetched {len(all_items)} total items", "OK")
+    return all_items
+
+
+# --- REST API Search Fallback ---
+
+
+def search_issues_rest(pat: str, assignee: str) -> list[dict]:
+    """Search for open issues and standalone PRs assigned to a user via REST.
+
+    Uses org-level search (2 API calls per assignee) instead of per-repo search
+    to minimize API usage and avoid rate limits.
+    """
+    items = []
+    target_repo_set = set(TARGET_REPOS)
+
+    for item_type in ("issue", "pr"):
+        query = f"assignee:{assignee} is:open is:{item_type} org:{ORG}"
+        url = f"{GITHUB_API}/search/issues?q={urllib.request.quote(query)}&per_page=100&sort=updated&order=desc"
+
+        log(f"REST search: {assignee} {item_type}s in org:{ORG}")
+        try:
+            result = github_request(url, pat)
+        except RuntimeError as e:
+            log(f"REST search failed: {e}", "WARN")
+            continue
+
+        for item in result.get("items", []):
+            # Extract repo from URL (e.g., konveyor/tackle2-ui)
+            repo_url = item.get("repository_url", "")
+            repo = "/".join(repo_url.rstrip("/").split("/")[-2:]) if repo_url else ""
+
+            # Filter to target repos only
+            if repo not in target_repo_set:
+                log(f"Skipping {repo}#{item.get('number')} (not in target repos)")
+                continue
+
+            is_pr = item_type == "pr"
+            content_type = "PullRequest" if is_pr else "Issue"
+            assignees = [a["login"] for a in item.get("assignees", []) if a]
+            labels = [l["name"] for l in item.get("labels", []) if l]
+            body = item.get("body", "") or ""
+
+            items.append({
+                "github_node_id": item.get("node_id", ""),
+                "number": item.get("number"),
+                "title": item.get("title", ""),
+                "type": content_type,
+                "state": item.get("state", "").upper(),
+                "url": item.get("html_url", ""),
+                "repo": repo,
+                "assignees": assignees,
+                "board_status": None,  # Not available via REST search
+                "sprint": None,  # Not available via REST search
+                "labels": labels,
+                "linked_jira_keys": extract_jira_keys(body),
+                "linked_issues": [],
+                "suggested_jira_type": infer_issue_type(labels),
+            })
+
+    log(f"REST search: found {len(items)} items for {assignee}", "OK")
+    return items
+
+
+# --- Main Logic ---
+
+
+def filter_and_deduplicate(items: list[dict], source: str) -> list[dict]:
+    """Filter items to target repos/assignees and deduplicate."""
+    seen_urls = set()
+    filtered = []
+
+    for item in items:
+        # Skip items not in target repos
+        if item["repo"] not in TARGET_REPOS:
+            continue
+
+        # Skip items not assigned to our target engineers
+        if not any(a in TARGET_ASSIGNEES for a in item["assignees"]):
+            continue
+
+        # Skip excluded board statuses (Projects v2 only)
+        if item.get("board_status") in EXCLUDED_STATUSES:
+            log(f"Skipping {item['repo'].split('/')[1]}#{item['number']} (status: {item['board_status']})")
+            continue
+
+        # Skip PRs that are linked to an issue (they're implementation, not work items)
+        if item["type"] == "PullRequest" and item.get("linked_issues"):
+            log(f"Skipping PR #{item['number']} (linked to issues: {item['linked_issues']})")
+            continue
+
+        # Deduplicate
+        url = item["url"]
+        if url in seen_urls:
+            continue
+        seen_urls.add(url)
+
+        filtered.append(item)
+
+    return filtered
+
+
+def main():
+    pat = load_github_pat()
+    log(f"Loaded GITHUB_PAT ({len(pat)} chars)")
+
+    # Try Projects v2 first
+    project_items = fetch_projects_v2(pat)
+    source = "projects_v2"
+
+    if project_items is not None:
+        items = filter_and_deduplicate(project_items, source)
+        log(f"Projects v2: {len(items)} items after filtering", "OK")
+
+        # Also do supplementary REST search for items NOT on the board
+        board_urls = {i["url"] for i in items}
+        for assignee in TARGET_ASSIGNEES:
+            rest_items = search_issues_rest(pat, assignee)
+            for ri in rest_items:
+                if ri["url"] not in board_urls:
+                    ri["_source"] = "supplementary"
+                    items.append(ri)
+                    board_urls.add(ri["url"])
+        log(f"Total after supplementary search: {len(items)} items", "OK")
+    else:
+        # Fallback to REST search only
+        log("Falling back to REST API search (no board statuses available)", "WARN")
+        source = "rest_search"
+        all_items = []
+        for assignee in TARGET_ASSIGNEES:
+            all_items.extend(search_issues_rest(pat, assignee))
+        items = filter_and_deduplicate(all_items, source)
+        log(f"REST fallback: {len(items)} items after filtering", "OK")
+
+    # Build output
+    output = {
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "source": source,
+        "total_items": len(items),
+        "engineers": {
+            assignee: len([i for i in items if assignee in i["assignees"]])
+            for assignee in TARGET_ASSIGNEES
+        },
+        "items": items,
+    }
+
+    # Write output
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    OUTPUT_FILE.write_text(json.dumps(output, indent=2))
+
+    # Summary
+    print(f"\n{GREEN}GitHub data fetched successfully{RESET}")
+    print(f"  Source: {source}")
+    print(f"  Total items: {len(items)}")
+    for assignee in TARGET_ASSIGNEES:
+        count = output["engineers"][assignee]
+        print(f"  {assignee}: {count} items")
+    items_with_jira = [i for i in items if i["linked_jira_keys"]]
+    print(f"  Items with Jira links: {len(items_with_jira)}")
+    prs = [i for i in items if i["type"] == "PullRequest"]
+    print(f"  Standalone PRs: {len(prs)}")
+    print(f"  Output: {OUTPUT_FILE}")
+
+    if source == "rest_search":
+        print(f"\n{YELLOW}NOTE:{RESET} Board statuses not available (PAT needs 'read:project' scope)")
+        print(f"  Update your PAT at: https://github.com/settings/tokens")
+        print(f"  Required scope: read:project (for organization projects)")
+
+
+if __name__ == "__main__":
+    main()
