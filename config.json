@@ -25,7 +25,8 @@
         "📋 Backlog": "NEW",
         "🔖 Ready": "NEW",
         "🏗 In progress": "ASSIGNED",
-        "✅ Done": "MODIFIED"
+        "✅ Done": "POST",
+        "pr_merged": "POST"
       },
       "Story": {
         "📋 Backlog": "NEW",

@@ -162,6 +162,9 @@ query($org: String!, $projectNumber: Int!, $cursor: String) {
               repository { nameWithOwner }
               assignees(first: 10) { nodes { login } }
               labels(first: 20) { nodes { name } }
+              closedByPullRequestsReferences(first: 5) {
+                nodes { number state url merged }
+              }
             }
             ... on PullRequest {
               number
@@ -264,6 +267,12 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
                 refs = content.get("closingIssuesReferences", {}).get("nodes", [])
                 linked_issues = [r.get("number") for r in refs if r]
 
+            # For Issues, check if any merged PR closes this issue
+            has_merged_pr = False
+            if not is_pr:
+                closing_prs = content.get("closedByPullRequestsReferences", {}).get("nodes", [])
+                has_merged_pr = any(pr.get("merged") for pr in closing_prs if pr)
+
             repo = content.get("repository", {}).get("nameWithOwner", "")
             assignees = [a["login"] for a in content.get("assignees", {}).get("nodes", []) if a]
             labels = [l["name"] for l in content.get("labels", {}).get("nodes", []) if l]
@@ -283,6 +292,7 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
                 "labels": labels,
                 "linked_jira_keys": extract_jira_keys(body),
                 "linked_issues": linked_issues,
+                "has_merged_pr": has_merged_pr,
                 "suggested_jira_type": infer_issue_type(labels),
             })
 

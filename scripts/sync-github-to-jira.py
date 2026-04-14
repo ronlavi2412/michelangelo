@@ -491,7 +491,12 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
             # Fallback: try status_map as a flat dict (backwards compat)
             type_map = status_map if not any(isinstance(v, dict) for v in status_map.values()) else {}
 
-        target_jira_status = type_map.get(board_status)
+        # If a PR was merged for this issue, use "pr_merged" mapping (e.g., Bug -> POST)
+        if item.get("has_merged_pr") and "pr_merged" in type_map:
+            target_jira_status = type_map["pr_merged"]
+        else:
+            target_jira_status = type_map.get(board_status)
+
         if not target_jira_status:
             continue
 
