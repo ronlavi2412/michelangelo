@@ -14,9 +14,10 @@ One-way sync from GitHub (konveyor org) to Jira (MTA project) for the MIG-NET Fr
 ## Quick Start
 
 ```bash
-# 1. Copy and fill in your tokens
-cp .env.example .env
-# Edit .env with your GITHUB_PAT and ATLASSIAN_OAUTH_TOKEN
+# 1. Set required environment variables
+export GITHUB_PAT=ghp_your_token_here          # GitHub PAT (read:project + repo scopes)
+export ATLASSIAN_OAUTH_TOKEN=your_token_here    # Jira Cloud API token
+export JIRA_EMAIL=you@example.com                # Jira account email
 
 # 2. Fetch GitHub data
 python3 scripts/fetch-github-project-issues.py
@@ -30,8 +31,16 @@ python3 scripts/sync-github-to-jira.py --dry-run
 
 ## With Claude Code
 
+Set the environment variables before launching Claude Code so they are
+available when the scripts run:
+
 ```bash
-# Use the skill shortcut
+export GITHUB_PAT=ghp_your_token_here
+export ATLASSIAN_OAUTH_TOKEN=your_token_here
+export JIRA_EMAIL=you@example.com
+claude                    # launch Claude Code with tokens in the environment
+
+# Then use the skill shortcut
 /sync-mta
 
 # Or preview
@@ -43,6 +52,7 @@ python3 scripts/sync-github-to-jira.py --dry-run
 - Python 3.10+ (stdlib only, no pip install needed)
 - `GITHUB_PAT` with `read:project` and `repo` scopes
 - `ATLASSIAN_OAUTH_TOKEN` (Jira Cloud API token)
+- `JIRA_EMAIL` (your Jira account email for API auth)
 
 ## Architecture
 
@@ -106,7 +116,6 @@ Once your Sprint is created in Jira:
 
 ```
 config.json                         # All configuration (engineers, repos, statuses)
-.env                                # Tokens (not committed)
 scripts/
   fetch-github-project-issues.py    # GitHub Projects v2 data fetcher
   sync-github-to-jira.py            # Jira REST API sync + interactive approval

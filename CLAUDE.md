@@ -17,7 +17,7 @@ Two Python scripts run sequentially:
 ## Configuration
 
 - `config.json` - Engineers, repos, Jira project, status mapping, sprint (all configurable, no code changes needed)
-- `.env` - Tokens (GITHUB_PAT, ATLASSIAN_OAUTH_TOKEN, JIRA_EMAIL)
+- Environment variables - `GITHUB_PAT`, `ATLASSIAN_OAUTH_TOKEN`, `JIRA_EMAIL` (set before launch)
 - `data/sync/mapping.json` - Persistent GitHub->Jira mapping (auto-maintained)
 
 ## Engineers

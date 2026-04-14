@@ -69,24 +69,13 @@ def log(msg: str, level: str = "INFO"):
 
 
 def load_github_pat() -> str:
-    """Load GITHUB_PAT from .env file or environment."""
-    # Check environment first
+    """Load GITHUB_PAT from environment variables."""
     pat = os.environ.get("GITHUB_PAT", "")
     if pat:
         return pat
 
-    # Try .env file
-    env_file = PROJECT_ROOT / ".env"
-    if env_file.exists():
-        for line in env_file.read_text().splitlines():
-            line = line.strip()
-            if line.startswith("#") or "=" not in line:
-                continue
-            key, _, value = line.partition("=")
-            if key.strip() == "GITHUB_PAT":
-                return value.strip().strip('"').strip("'")
-
-    print(f"{RED}ERROR:{RESET} GITHUB_PAT not found in environment or .env file")
+    print(f"{RED}ERROR:{RESET} GITHUB_PAT not set in environment")
+    print(f"  export GITHUB_PAT=ghp_your_token_here")
     sys.exit(1)
 
 

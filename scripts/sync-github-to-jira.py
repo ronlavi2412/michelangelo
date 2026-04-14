@@ -70,26 +70,17 @@ RESET = "\033[0m"
 
 
 def load_env_vars() -> dict:
-    """Load ATLASSIAN_OAUTH_TOKEN and JIRA_EMAIL from .env or environment."""
-    env_vars = {}
-    env_file = PROJECT_ROOT / ".env"
-    if env_file.exists():
-        for line in env_file.read_text().splitlines():
-            line = line.strip()
-            if line.startswith("#") or "=" not in line:
-                continue
-            key, _, value = line.partition("=")
-            env_vars[key.strip()] = value.strip().strip('"').strip("'")
-
-    token = os.environ.get("ATLASSIAN_OAUTH_TOKEN", "") or env_vars.get("ATLASSIAN_OAUTH_TOKEN", "")
+    """Load ATLASSIAN_OAUTH_TOKEN and JIRA_EMAIL from environment variables."""
+    token = os.environ.get("ATLASSIAN_OAUTH_TOKEN", "")
     if not token:
-        print(f"{RED}ERROR:{RESET} ATLASSIAN_OAUTH_TOKEN not found in .env or environment")
+        print(f"{RED}ERROR:{RESET} ATLASSIAN_OAUTH_TOKEN not set in environment")
+        print(f"  export ATLASSIAN_OAUTH_TOKEN=your_jira_api_token_here")
         sys.exit(1)
 
-    email = os.environ.get("JIRA_EMAIL", "") or env_vars.get("JIRA_EMAIL", "")
+    email = os.environ.get("JIRA_EMAIL", "")
     if not email:
-        print(f"{RED}ERROR:{RESET} JIRA_EMAIL not found in .env or environment")
-        print(f"  Add to .env: JIRA_EMAIL=you@example.com")
+        print(f"{RED}ERROR:{RESET} JIRA_EMAIL not set in environment")
+        print(f"  export JIRA_EMAIL=you@example.com")
         sys.exit(1)
 
     return {"token": token, "email": email}

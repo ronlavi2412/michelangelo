@@ -38,8 +38,9 @@ Runs two Python scripts sequentially:
 
 ## Prerequisites
 
-- `GITHUB_PAT` in `.env` (with `read:project` scope)
-- `ATLASSIAN_OAUTH_TOKEN` in `.env`
+- `GITHUB_PAT` set in environment (with `read:project` scope)
+- `ATLASSIAN_OAUTH_TOKEN` set in environment
+- `JIRA_EMAIL` set in environment
 
 ---
 
