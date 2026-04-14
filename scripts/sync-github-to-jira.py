@@ -213,18 +213,31 @@ def find_mapping(mappings: list[dict], github_url: str) -> dict | None:
 
 
 def search_jira_for_match(item: dict) -> str | None:
-    """Search Jira for an existing ticket matching a GitHub issue."""
+    """Search Jira for an existing ticket matching a GitHub issue.
+
+    Three search strategies to avoid duplicates:
+    1. Summary matches our naming convention [repo#number]
+    2. github-sync label + issue number in summary
+    3. GitHub URL appears in description (catches manually created tickets)
+    """
     repo_short = item["repo"].split("/")[1]
     number = item["number"]
+    github_url = item["url"]
 
-    # Search by our naming convention
+    # Strategy 1: Search by our naming convention
     jql = f'project = MTA AND summary ~ "[{repo_short}#{number}]"'
     results = jira_search(jql, ["summary", "status"], max_results=1)
     if results:
         return results[0]["key"]
 
-    # Search by github-sync label
+    # Strategy 2: Search by github-sync label + issue number
     jql = f'project = MTA AND labels = "github-sync" AND summary ~ "#{number}"'
+    results = jira_search(jql, ["summary", "status"], max_results=1)
+    if results:
+        return results[0]["key"]
+
+    # Strategy 3: Search for GitHub URL in description (catches manual tickets)
+    jql = f'project = MTA AND description ~ "{github_url}"'
     results = jira_search(jql, ["summary", "status"], max_results=1)
     if results:
         return results[0]["key"]
