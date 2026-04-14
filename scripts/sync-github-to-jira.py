@@ -200,26 +200,6 @@ def jira_get_transitions(key: str) -> list[dict]:
     return result.get("transitions", []) if result else []
 
 
-def jira_rank_to_top(key: str, board_id: int) -> bool:
-    """Rank an issue at the top of the board's backlog."""
-    backlog_url = f"{JIRA_AGILE_API}/board/{board_id}/backlog?maxResults=1&fields=key"
-    result = jira_request(backlog_url)
-
-    if result and result.get("issues"):
-        top_key = result["issues"][0]["key"]
-        if top_key != key:
-            rank_url = f"{JIRA_AGILE_API}/issue/rank"
-            try:
-                jira_request(rank_url, method="PUT", data={
-                    "issues": [key],
-                    "rankBeforeIssue": top_key,
-                })
-                return True
-            except RuntimeError as e:
-                print(f"{RED}ERROR:{RESET} Failed to rank {key} to top: {e}")
-                return False
-    return True
-
 
 # --- Data Loading ---
 
@@ -391,7 +371,6 @@ def process_new_items(items: list[dict], config: dict,
     engineers = config.get("engineers", {})
     jira_cfg = config.get("jira", {})
     project = jira_cfg.get("project", "MTA")
-    board_id = jira_cfg.get("board_id")
 
     # Display proposals
     status_map = jira_cfg.get("status_mapping", {})
@@ -488,13 +467,8 @@ def process_new_items(items: list[dict], config: dict,
                 jira_key = result["key"]
                 created += 1
 
-                ranked = False
-                if board_id:
-                    ranked = jira_rank_to_top(jira_key, board_id)
-
-                rank_str = ", ranked to top" if ranked else ""
                 actions.append(
-                    f"  {GREEN}CREATED{RESET} {jira_key} <- {repo_short}#{item['number']} ({item['suggested_jira_type']}, {eng_name}{rank_str})"
+                    f"  {GREEN}CREATED{RESET} {jira_key} <- {repo_short}#{item['number']} ({item['suggested_jira_type']}, {eng_name})"
                 )
 
                 # Add to mapping
@@ -651,11 +625,7 @@ def process_sprint_audit(config: dict, gh_items: list[dict]) -> list[str]:
         if gh_item.get("has_merged_pr") and "pr_merged" in type_map:
             expected_jira_status = type_map["pr_merged"]
         else:
-            expected_jira_status = type_map.get(board_status)
-
-        if not expected_jira_status:
-            in_sync += 1
-            continue
+            expected_jira_status = type_map.get(board_status) or "NEW"
 
         if jira_status != expected_jira_status:
             repo_short = gh_item["repo"].split("/")[1]
@@ -827,11 +797,7 @@ def main():
     print(f"  Total mappings: {len(mappings)}")
     print(f"  Mapping file: {MAPPING_FILE}")
 
-    board_id = jira_cfg.get("board_id")
-    if board_id:
-        print(f"  Backlog: board {board_id} (new tickets ranked to top)")
-    else:
-        print(f"  {YELLOW}Board not configured{RESET} (set board_id in config.json to rank new tickets)")
+    print(f"  Jira board: {jira_cfg.get('board_id', 'n/a')}")
 
 
 if __name__ == "__main__":
