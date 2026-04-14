@@ -25,23 +25,10 @@ from pathlib import Path
 GITHUB_API = "https://api.github.com"
 GITHUB_GRAPHQL = "https://api.github.com/graphql"
 
-ORG = "konveyor"
-PROJECT_NUMBER = 67
-
-TARGET_REPOS = [
-    "konveyor/tackle2-hub",
-    "konveyor/tackle2-ui",
-    "konveyor/tackle2-seed",
-    "konveyor/tackle2-addon",
-    "konveyor/tackle2-addon-analyzer",
-    "konveyor/tackle2-addon-platform",
-    "konveyor/operator",
-]
-
-TARGET_ASSIGNEES = ["alice-dev", "bob-eng"]
-
-# Board statuses to exclude from sync (exact match including emoji)
-EXCLUDED_STATUSES = {"Backlog (rulesets)", "Testing", "✅ Done"}
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+CONFIG_FILE = PROJECT_ROOT / "config.json"
+OUTPUT_DIR = PROJECT_ROOT / "data" / "sync"
+OUTPUT_FILE = OUTPUT_DIR / "github-project-issues.json"
 
 # Jira reference patterns (both old server and new cloud URLs)
 JIRA_KEY_PATTERN = re.compile(r"\b(MTA|MTV|OCPBUGS|CNV)-\d+\b")
@@ -50,9 +37,14 @@ JIRA_URL_PATTERNS = [
     re.compile(r"https://legacy-jira\.example\.com/browse/([\w]+-\d+)"),
 ]
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-OUTPUT_DIR = PROJECT_ROOT / "data" / "sync"
-OUTPUT_FILE = OUTPUT_DIR / "github-project-issues.json"
+
+def load_config() -> dict:
+    """Load configuration from config.json."""
+    if not CONFIG_FILE.exists():
+        print(f"{RED}ERROR:{RESET} Config file not found: {CONFIG_FILE}")
+        print(f"  Copy config.json.example to config.json and edit it.")
+        sys.exit(1)
+    return json.loads(CONFIG_FILE.read_text())
 
 VERBOSE = "--verbose" in sys.argv or "-v" in sys.argv
 
@@ -207,7 +199,7 @@ query($org: String!, $projectNumber: Int!, $cursor: String) {
 """
 
 
-def fetch_projects_v2(pat: str) -> list[dict] | None:
+def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | None:
     """Try to fetch items from GitHub Projects v2 via GraphQL.
 
     Returns None if the project is not accessible (PAT lacks read:project scope).
@@ -217,7 +209,7 @@ def fetch_projects_v2(pat: str) -> list[dict] | None:
     cursor = None
 
     while True:
-        variables = {"org": ORG, "projectNumber": PROJECT_NUMBER, "cursor": cursor}
+        variables = {"org": org, "projectNumber": project_number, "cursor": cursor}
         try:
             result = github_request(
                 GITHUB_GRAPHQL, pat, {"query": PROJECTS_V2_QUERY, "variables": variables}
@@ -308,20 +300,20 @@ def fetch_projects_v2(pat: str) -> list[dict] | None:
 # --- REST API Search Fallback ---
 
 
-def search_issues_rest(pat: str, assignee: str) -> list[dict]:
+def search_issues_rest(pat: str, assignee: str, org: str, target_repos: list[str]) -> list[dict]:
     """Search for open issues and standalone PRs assigned to a user via REST.
 
     Uses org-level search (2 API calls per assignee) instead of per-repo search
     to minimize API usage and avoid rate limits.
     """
     items = []
-    target_repo_set = set(TARGET_REPOS)
+    target_repo_set = set(target_repos)
 
     for item_type in ("issue", "pr"):
-        query = f"assignee:{assignee} is:open is:{item_type} org:{ORG}"
+        query = f"assignee:{assignee} is:open is:{item_type} org:{org}"
         url = f"{GITHUB_API}/search/issues?q={urllib.request.quote(query)}&per_page=100&sort=updated&order=desc"
 
-        log(f"REST search: {assignee} {item_type}s in org:{ORG}")
+        log(f"REST search: {assignee} {item_type}s in org:{org}")
         try:
             result = github_request(url, pat)
         except RuntimeError as e:
@@ -368,22 +360,24 @@ def search_issues_rest(pat: str, assignee: str) -> list[dict]:
 # --- Main Logic ---
 
 
-def filter_and_deduplicate(items: list[dict], source: str) -> list[dict]:
+def filter_and_deduplicate(items: list[dict], target_repos: list[str],
+                           target_assignees: list[str],
+                           excluded_statuses: set[str]) -> list[dict]:
     """Filter items to target repos/assignees and deduplicate."""
     seen_urls = set()
     filtered = []
 
     for item in items:
         # Skip items not in target repos
-        if item["repo"] not in TARGET_REPOS:
+        if item["repo"] not in target_repos:
             continue
 
         # Skip items not assigned to our target engineers
-        if not any(a in TARGET_ASSIGNEES for a in item["assignees"]):
+        if not any(a in target_assignees for a in item["assignees"]):
             continue
 
         # Skip excluded board statuses (Projects v2 only)
-        if item.get("board_status") in EXCLUDED_STATUSES:
+        if item.get("board_status") in excluded_statuses:
             log(f"Skipping {item['repo'].split('/')[1]}#{item['number']} (status: {item['board_status']})")
             continue
 
@@ -404,21 +398,32 @@ def filter_and_deduplicate(items: list[dict], source: str) -> list[dict]:
 
 
 def main():
+    config = load_config()
+    gh = config["github"]
+    engineers = config["engineers"]
+
+    org = gh["org"]
+    project_number = gh["project_number"]
+    target_repos = gh["repos"]
+    assignees = list(engineers.keys())
+    excluded_statuses = set(gh.get("excluded_board_statuses", []))
+
     pat = load_github_pat()
     log(f"Loaded GITHUB_PAT ({len(pat)} chars)")
+    log(f"Config: org={org} project={project_number} engineers={assignees}")
 
     # Try Projects v2 first
-    project_items = fetch_projects_v2(pat)
+    project_items = fetch_projects_v2(pat, org, project_number)
     source = "projects_v2"
 
     if project_items is not None:
-        items = filter_and_deduplicate(project_items, source)
+        items = filter_and_deduplicate(project_items, target_repos, assignees, excluded_statuses)
         log(f"Projects v2: {len(items)} items after filtering", "OK")
 
         # Also do supplementary REST search for items NOT on the board
         board_urls = {i["url"] for i in items}
-        for assignee in TARGET_ASSIGNEES:
-            rest_items = search_issues_rest(pat, assignee)
+        for assignee in assignees:
+            rest_items = search_issues_rest(pat, assignee, org, target_repos)
             for ri in rest_items:
                 if ri["url"] not in board_urls:
                     ri["_source"] = "supplementary"
@@ -430,9 +435,9 @@ def main():
         log("Falling back to REST API search (no board statuses available)", "WARN")
         source = "rest_search"
         all_items = []
-        for assignee in TARGET_ASSIGNEES:
-            all_items.extend(search_issues_rest(pat, assignee))
-        items = filter_and_deduplicate(all_items, source)
+        for assignee in assignees:
+            all_items.extend(search_issues_rest(pat, assignee, org, target_repos))
+        items = filter_and_deduplicate(all_items, target_repos, assignees, excluded_statuses)
         log(f"REST fallback: {len(items)} items after filtering", "OK")
 
     # Build output
@@ -442,7 +447,7 @@ def main():
         "total_items": len(items),
         "engineers": {
             assignee: len([i for i in items if assignee in i["assignees"]])
-            for assignee in TARGET_ASSIGNEES
+            for assignee in assignees
         },
         "items": items,
     }
@@ -455,7 +460,7 @@ def main():
     print(f"\n{GREEN}GitHub data fetched successfully{RESET}")
     print(f"  Source: {source}")
     print(f"  Total items: {len(items)}")
-    for assignee in TARGET_ASSIGNEES:
+    for assignee in assignees:
         count = output["engineers"][assignee]
         print(f"  {assignee}: {count} items")
     items_with_jira = [i for i in items if i["linked_jira_keys"]]

@@ -65,49 +65,57 @@ data/sync/mapping.json (persistent state)
 
 ## Configuration
 
-### Engineers
+All configuration lives in **`config.json`**. To add a new engineer, add a new repos, or change the Jira project, edit this file - no code changes needed.
 
-Edit `data/sync/status-mapping.json` to add/change engineers:
+### Adding an Engineer
+
+Add an entry to the `engineers` section:
 
 ```json
 {
   "engineers": {
     "github_username": {
       "name": "Full Name",
-      "jira_account_id": "account-id-from-jira"
+      "jira_account_id": "their-jira-account-id"
     }
   }
 }
 ```
 
+To find a Jira account ID, search for the user in Jira and check the URL or use the REST API:
+```bash
+curl -u you@example.com:$TOKEN "https://your-org.atlassian.net/rest/api/3/user/search?query=firstname.lastname"
+```
+
 ### Target Repos
 
-Edit `scripts/fetch-github-project-issues.py` - the `TARGET_REPOS` list at the top.
+Edit the `github.repos` array in `config.json`.
 
 ### Board Status Mapping
 
-Edit `data/sync/status-mapping.json` - the `github_to_jira` section maps GitHub Projects board statuses (with emoji) to Jira statuses.
+Edit `jira.status_mapping` in `config.json`. Keys are the GitHub Projects board statuses (including emoji), values are the Jira status names.
 
 ### Sprint
 
 Once your Sprint is created in Jira:
-1. Find the sprint ID (from any issue in that sprint)
-2. Set `jira_sprint_id` in `data/sync/status-mapping.json`
+1. Find the sprint ID (from any issue in that sprint, check `customfield_10020`)
+2. Set `jira.sprint_id` in `config.json`
 3. New tickets will be assigned to the sprint automatically
 
 ## File Structure
 
 ```
+config.json                         # All configuration (engineers, repos, statuses)
+.env                                # Tokens (not committed)
 scripts/
-  fetch-github-project-issues.py   # GitHub Projects v2 data fetcher
-  sync-github-to-jira.py           # Jira REST API sync + interactive approval
+  fetch-github-project-issues.py    # GitHub Projects v2 data fetcher
+  sync-github-to-jira.py            # Jira REST API sync + interactive approval
 data/sync/
-  github-project-issues.json       # Fetched GitHub data (regenerated each run)
-  mapping.json                     # Persistent GitHub->Jira ID mapping
-  status-mapping.json              # Config: statuses, sprint, engineers
+  github-project-issues.json        # Fetched GitHub data (regenerated each run)
+  mapping.json                      # Persistent GitHub->Jira ID mapping
 .claude/
-  agents/github-jira-sync.md       # Claude Code agent specification
-  skills/sync-mta.md               # Claude Code /sync-mta skill
+  agents/github-jira-sync.md        # Claude Code agent specification
+  skills/sync-mta.md                # Claude Code /sync-mta skill
 ```
 
 ## De-duplication

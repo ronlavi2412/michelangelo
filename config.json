@@ -1,0 +1,40 @@
+{
+  "github": {
+    "org": "konveyor",
+    "project_number": 67,
+    "repos": [
+      "konveyor/tackle2-hub",
+      "konveyor/tackle2-ui",
+      "konveyor/tackle2-seed",
+      "konveyor/tackle2-addon",
+      "konveyor/tackle2-addon-analyzer",
+      "konveyor/tackle2-addon-platform",
+      "konveyor/operator"
+    ],
+    "excluded_board_statuses": ["Backlog (rulesets)", "Testing", "✅ Done"]
+  },
+  "jira": {
+    "base_url": "https://your-org.atlassian.net",
+    "project": "MTA",
+    "github_issue_field": "customfield_10747",
+    "sprint_field": "customfield_10020",
+    "sprint_name": "MIG-NET-Frontend Sprint 1",
+    "sprint_id": null,
+    "status_mapping": {
+      "📋 Backlog": "To Do",
+      "🔖 Ready": "To Do",
+      "🏗 In progress": "In Progress",
+      "✅ Done": "Done"
+    }
+  },
+  "engineers": {
+    "alice-dev": {
+      "name": "Alice Developer",
+      "jira_account_id": "000000:00000000-0000-0000-0000-000000000000"
+    },
+    "bob-eng": {
+      "name": "Bob Engineer",
+      "jira_account_id": "000000:00000000-0000-0000-0000-000000000001"
+    }
+  }
+}

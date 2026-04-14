@@ -29,19 +29,21 @@ from pathlib import Path
 
 # --- Configuration ---
 
-JIRA_BASE = "https://your-org.atlassian.net"
-JIRA_API = f"{JIRA_BASE}/rest/api/3"
-
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+CONFIG_FILE = PROJECT_ROOT / "config.json"
 SYNC_DIR = PROJECT_ROOT / "data" / "sync"
 GH_DATA_FILE = SYNC_DIR / "github-project-issues.json"
 MAPPING_FILE = SYNC_DIR / "mapping.json"
-CONFIG_FILE = SYNC_DIR / "status-mapping.json"
+
+# Set from config in main()
+JIRA_BASE = ""
+JIRA_API = ""
 
 DRY_RUN = "--dry-run" in sys.argv
 
-# Module-level Jira credentials (set in main)
+# Module-level state (set in main)
 _jira_creds: dict = {}
+_sync_config: dict = {}
 
 # ANSI colors
 GREEN = "\033[92m"
@@ -155,7 +157,9 @@ def jira_create_issue(project: str, issue_type: str, summary: str,
     if sprint_id:
         fields["customfield_10020"] = sprint_id
     if github_url:
-        fields["customfield_10747"] = github_url  # GitHub Issue URL field
+        # Store GitHub URL in the configured field (default: customfield_10747)
+        gh_field = _sync_config.get("jira", {}).get("github_issue_field", "customfield_10747")
+        fields[gh_field] = github_url
 
     return jira_request("issue", method="POST", data={"fields": fields})
 
@@ -215,32 +219,36 @@ def find_mapping(mappings: list[dict], github_url: str) -> dict | None:
     return None
 
 
-def search_jira_for_match(item: dict) -> str | None:
+def search_jira_for_match(item: dict, config: dict) -> str | None:
     """Search Jira for an existing ticket matching a GitHub issue.
 
     Three search strategies (in order of reliability):
-    1. GitHub Issue field (customfield_10747) matches the URL - most reliable
+    1. GitHub Issue field matches the URL - most reliable
     2. Summary matches our naming convention [repo#number]
     3. github-sync label + issue number in summary
     """
     repo_short = item["repo"].split("/")[1]
     number = item["number"]
     github_url = item["url"]
+    project = config["jira"]["project"]
+    gh_issue_field = config["jira"].get("github_issue_field", "customfield_10747")
+    # Extract field number for JQL cf[] syntax
+    field_num = gh_issue_field.replace("customfield_", "")
 
     # Strategy 1: Search by GitHub Issue URL field (most reliable)
-    jql = f'project = MTA AND cf[10747] = "{github_url}"'
+    jql = f'project = {project} AND cf[{field_num}] = "{github_url}"'
     results = jira_search(jql, ["summary", "status"], max_results=1)
     if results:
         return results[0]["key"]
 
     # Strategy 2: Search by our naming convention
-    jql = f'project = MTA AND summary ~ "[{repo_short}#{number}]"'
+    jql = f'project = {project} AND summary ~ "[{repo_short}#{number}]"'
     results = jira_search(jql, ["summary", "status"], max_results=1)
     if results:
         return results[0]["key"]
 
     # Strategy 3: Search by github-sync label + issue number
-    jql = f'project = MTA AND labels = "github-sync" AND summary ~ "#{number}"'
+    jql = f'project = {project} AND labels = "github-sync" AND summary ~ "#{number}"'
     results = jira_search(jql, ["summary", "status"], max_results=1)
     if results:
         return results[0]["key"]
@@ -273,7 +281,7 @@ def categorize_items(items: list[dict], mappings: list[dict], config: dict) -> d
             continue
 
         # Category C: Search Jira for match
-        jira_key = search_jira_for_match(item)
+        jira_key = search_jira_for_match(item, config)
         if jira_key:
             item["_jira_key"] = jira_key
             categories["jira_match"].append(item)
@@ -353,8 +361,9 @@ def process_new_items(items: list[dict], config: dict,
         return [], 0, 0
 
     engineers = config.get("engineers", {})
-    project = config.get("jira_project", "MTA")
-    sprint_id = config.get("jira_sprint_id")
+    jira_cfg = config.get("jira", {})
+    project = jira_cfg.get("project", "MTA")
+    sprint_id = jira_cfg.get("sprint_id")
 
     # Display proposals
     print(f"\n{BOLD}=== GITHUB ISSUES WITHOUT JIRA TRACKER ==={RESET}\n")
@@ -466,7 +475,7 @@ def process_new_items(items: list[dict], config: dict,
 def process_status_sync(items: list[dict], config: dict) -> list[str]:
     """Sync status from GitHub board to Jira for mapped items."""
     actions = []
-    status_map = config.get("github_to_jira", {})
+    status_map = config.get("jira", {}).get("status_mapping", {})
 
     for item in items:
         jira_key = item.get("_jira_key")
@@ -512,6 +521,19 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
 
 
 def main():
+    # Load config
+    if not CONFIG_FILE.exists():
+        print(f"{RED}ERROR:{RESET} Config file not found: {CONFIG_FILE}")
+        print(f"  Copy config.json.example to config.json and edit it.")
+        sys.exit(1)
+
+    config = load_json(CONFIG_FILE)
+
+    # Set module-level Jira URL from config
+    global JIRA_BASE, JIRA_API
+    JIRA_BASE = config["jira"]["base_url"]
+    JIRA_API = f"{JIRA_BASE}/rest/api/3"
+
     # Load data
     if not GH_DATA_FILE.exists():
         print(f"{RED}ERROR:{RESET} GitHub data not found. Run first:")
@@ -520,11 +542,6 @@ def main():
 
     gh_data = load_json(GH_DATA_FILE)
     mapping_data = load_json(MAPPING_FILE)
-    config = load_json(CONFIG_FILE)
-
-    if not config:
-        print(f"{RED}ERROR:{RESET} Config file not found: {CONFIG_FILE}")
-        sys.exit(1)
 
     mappings = mapping_data.get("mappings", [])
     items = gh_data.get("items", [])
@@ -539,8 +556,9 @@ def main():
     print()
 
     # Load Jira credentials
-    global _jira_creds
+    global _jira_creds, _sync_config
     _jira_creds = load_env_vars()
+    _sync_config = config
 
     # Categorize
     print(f"{BLUE}Categorizing items...{RESET}")
@@ -596,19 +614,15 @@ def main():
         mapping_data["last_updated"] = datetime.now(timezone.utc).isoformat()
         save_json(MAPPING_FILE, mapping_data)
 
-    # Update config with discovered sprint field
-    if not config.get("jira_sprint_custom_field"):
-        config["jira_sprint_custom_field"] = "customfield_10020"
-        config["last_discovered"] = datetime.now(timezone.utc).isoformat()
-        if not DRY_RUN:
-            save_json(CONFIG_FILE, config)
-
     # Summary
+    jira_cfg = config.get("jira", {})
+    engineers = config.get("engineers", {})
+
     print(f"\n{BOLD}=== SYNC SUMMARY ==={RESET}")
     print(f"  GitHub items processed: {len(items)}")
     eng = gh_data.get("engineers", {})
     for login, count in eng.items():
-        name = config.get("engineers", {}).get(login, {}).get("name", login)
+        name = engineers.get(login, {}).get("name", login)
         print(f"    {name} ({login}): {count}")
     print(f"  Linked (assigned engineer): {len(categories['linked'])}")
     print(f"  Mapped (status synced): {len(mapped_and_matched)}")
@@ -617,11 +631,14 @@ def main():
     print(f"  Total mappings: {len(mappings)}")
     print(f"  Mapping file: {MAPPING_FILE}")
 
-    if config.get("jira_sprint_id"):
-        print(f"  Sprint: {config.get('jira_sprint_name')} (ID: {config['jira_sprint_id']})")
+    sprint_id = jira_cfg.get("sprint_id")
+    sprint_name = jira_cfg.get("sprint_name")
+    if sprint_id:
+        print(f"  Sprint: {sprint_name} (ID: {sprint_id})")
+    elif sprint_name:
+        print(f"  {YELLOW}Sprint not yet configured{RESET} ('{sprint_name}' - set sprint_id in config.json)")
     else:
-        print(f"  {YELLOW}Sprint not yet configured{RESET} ('{config.get('jira_sprint_name')}' not found - starts Apr 24)")
-        print(f"  Once created, set jira_sprint_id in {CONFIG_FILE}")
+        print(f"  Sprint: not configured")
 
 
 if __name__ == "__main__":
