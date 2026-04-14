@@ -1,4 +1,4 @@
-.PHONY: fetch sync dry-run lint
+.PHONY: fetch sync dry-run lint test
 
 fetch:
 	python3 scripts/fetch-github-project-issues.py
@@ -11,3 +11,6 @@ dry-run: fetch
 
 lint:
 	ruff check scripts/
+
+test:
+	python3 -m pytest tests/ -v

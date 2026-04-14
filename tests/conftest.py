@@ -1,0 +1,252 @@
+"""Shared test infrastructure for e2e tests."""
+
+import importlib.util
+import json
+import re
+import urllib.error
+import urllib.parse
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).parent.parent / "scripts"
+
+
+def import_script(name: str, filename: str):
+    """Import a Python script by file path (handles hyphens in filenames)."""
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS_DIR / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# ---------------------------------------------------------------------------
+# Mock HTTP
+# ---------------------------------------------------------------------------
+
+
+class MockHTTPResponse:
+    """Stand-in for urllib.request.urlopen() return value."""
+
+    def __init__(self, body, status=200):
+        if body is None:
+            self._data = b""
+        elif isinstance(body, (dict, list)):
+            self._data = json.dumps(body).encode()
+        else:
+            self._data = body
+        self.status = status
+
+    def read(self):
+        return self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Jira API mock (used by sync tests)
+# ---------------------------------------------------------------------------
+
+
+class JiraAPIMock:
+    """Intercepts urllib calls and simulates Jira REST / Agile API responses.
+
+    Usage:
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW")
+        jira.add_transitions("MTA-100", [{"id": "11", "to": "ASSIGNED"}])
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+        assert jira.edits  # verify side-effects
+    """
+
+    def __init__(self):
+        self.issues: dict[str, dict] = {}
+        self.transitions: dict[str, list[dict]] = {}
+        self.search_results: dict[str, list[dict]] = {}
+        self.created: list[dict] = []
+        self.edits: list[tuple[str, dict]] = []
+        self.transitioned: list[tuple[str, str]] = []
+        self._next_id = 500
+
+    def add_issue(self, key, status, assignee_id=None, issue_type="Story"):
+        self.issues[key] = {
+            "key": key,
+            "id": str(abs(hash(key))),
+            "fields": {
+                "summary": f"[test] {key}",
+                "status": {"name": status, "id": "1"},
+                "issuetype": {"name": issue_type},
+                "assignee": {"accountId": assignee_id} if assignee_id else None,
+                "customfield_10020": None,
+            },
+        }
+
+    def add_transitions(self, key, transitions):
+        """Each entry: {"id": str, "to": str target_status_name}."""
+        self.transitions[key] = [
+            {"id": t["id"], "name": t.get("name", ""), "to": {"name": t["to"]}}
+            for t in transitions
+        ]
+
+    def add_search_result(self, jql_substring, issues):
+        """Return *issues* when any JQL query contains *jql_substring*."""
+        self.search_results[jql_substring] = issues
+
+    # -- dispatcher --
+
+    def handle(self, req, **kwargs):
+        url = req.full_url
+        method = req.method or ("POST" if req.data else "GET")
+
+        if "search/jql" in url:
+            return self._handle_search(url)
+
+        if "/transitions" in url:
+            return self._handle_transitions(url, method, req)
+
+        if "/issue/rank" in url:
+            return MockHTTPResponse(None)
+
+        if "/backlog" in url:
+            return MockHTTPResponse({"issues": [{"key": "MTA-1"}]})
+
+        if method == "POST" and re.search(r"/issue$", url):
+            return self._handle_create(req)
+
+        m = re.search(r"/issue/([A-Z]+-\d+)", url)
+        if m:
+            return self._handle_issue(m.group(1), method, req)
+
+        return MockHTTPResponse({})
+
+    def _handle_search(self, url):
+        m = re.search(r"jql=([^&]+)", url)
+        if m:
+            jql = urllib.parse.unquote(m.group(1))
+            for pattern, results in self.search_results.items():
+                if pattern in jql:
+                    return MockHTTPResponse({"issues": results})
+        return MockHTTPResponse({"issues": []})
+
+    def _handle_transitions(self, url, method, req):
+        key = re.search(r"/issue/([A-Z]+-\d+)/transitions", url).group(1)
+        if method == "POST":
+            data = json.loads(req.data)
+            self.transitioned.append((key, data["transition"]["id"]))
+            return MockHTTPResponse(None)
+        return MockHTTPResponse({"transitions": self.transitions.get(key, [])})
+
+    def _handle_create(self, req):
+        data = json.loads(req.data)
+        self.created.append(data)
+        key = f"MTA-{self._next_id}"
+        self._next_id += 1
+        return MockHTTPResponse({"key": key, "id": str(self._next_id)})
+
+    def _handle_issue(self, key, method, req):
+        if method == "PUT":
+            data = json.loads(req.data)
+            self.edits.append((key, data.get("fields", {})))
+            return MockHTTPResponse(None)
+        if key in self.issues:
+            return MockHTTPResponse(self.issues[key])
+        raise urllib.error.HTTPError("", 404, "Not Found", {}, None)
+
+
+# ---------------------------------------------------------------------------
+# File helpers
+# ---------------------------------------------------------------------------
+
+
+def write_config(tmp_path):
+    """Write a standard test config.json. Returns the config dict."""
+    cfg = {
+        "github": {
+            "org": "konveyor",
+            "project_number": 67,
+            "repos": ["konveyor/tackle2-hub", "konveyor/tackle2-ui"],
+            "excluded_board_statuses": ["\u2705 Done"],
+        },
+        "jira": {
+            "base_url": "https://test.atlassian.net",
+            "project": "MTA",
+            "github_issue_field": "customfield_10747",
+            "sprint_field": "customfield_10020",
+            "sprint_name": "Test Sprint",
+            "sprint_id": 12345,
+            "board_id": 100,
+            "status_mapping": {
+                "Bug": {
+                    "\U0001f4cb Backlog": "NEW",
+                    "\U0001f516 Ready": "NEW",
+                    "\U0001f3d7 In progress": "ASSIGNED",
+                    "\u2705 Done": "POST",
+                    "pr_merged": "POST",
+                },
+                "Story": {
+                    "\U0001f4cb Backlog": "NEW",
+                    "\U0001f516 Ready": "TO DO",
+                    "\U0001f3d7 In progress": "IN PROGRESS",
+                    "\u2705 Done": "DEV COMPLETE",
+                },
+            },
+        },
+        "engineers": {
+            "alice-dev": {"name": "Alice Developer", "jira_account_id": "acc-scott"},
+            "bob-eng": {
+                "name": "Bob Engineer",
+                "jira_account_id": "acc-radek",
+            },
+        },
+    }
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+    return cfg
+
+
+def write_github_data(tmp_path, items):
+    """Write data/sync/github-project-issues.json with the given items."""
+    data = {
+        "fetched_at": "2026-04-14T10:00:00+00:00",
+        "source": "projects_v2",
+        "total_items": len(items),
+        "engineers": {},
+        "items": items,
+    }
+    sync_dir = tmp_path / "data" / "sync"
+    sync_dir.mkdir(parents=True, exist_ok=True)
+    (sync_dir / "github-project-issues.json").write_text(json.dumps(data))
+
+
+def write_mapping(tmp_path, mappings=None):
+    """Write data/sync/mapping.json. Returns the initial data dict."""
+    data = {
+        "mappings": mappings or [],
+        "last_updated": "2026-04-14T10:00:00+00:00",
+    }
+    sync_dir = tmp_path / "data" / "sync"
+    sync_dir.mkdir(parents=True, exist_ok=True)
+    (sync_dir / "mapping.json").write_text(json.dumps(data))
+
+
+def github_item(number, repo="konveyor/tackle2-hub", assignee="alice-dev", **kw):
+    """Build a GitHub item dict (as produced by the fetch script)."""
+    return {
+        "github_node_id": f"node-{number}",
+        "number": number,
+        "title": kw.get("title", f"Test issue {number}"),
+        "type": kw.get("item_type", "Issue"),
+        "state": "OPEN",
+        "url": f"https://github.com/{repo}/issues/{number}",
+        "repo": repo,
+        "assignees": [assignee],
+        "board_status": kw.get("board_status", "\U0001f3d7 In progress"),
+        "sprint": kw.get("sprint"),
+        "labels": kw.get("labels", []),
+        "linked_jira_keys": kw.get("linked_jira_keys", []),
+        "linked_issues": kw.get("linked_issues", []),
+        "has_merged_pr": kw.get("has_merged_pr", False),
+        "suggested_jira_type": kw.get("suggested_jira_type", "Story"),
+    }

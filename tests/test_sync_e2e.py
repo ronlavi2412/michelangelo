@@ -1,0 +1,344 @@
+"""End-to-end tests for scripts/sync-github-to-jira.py
+
+Each test writes config.json, github-project-issues.json, and mapping.json
+to a temp directory, patches the module's path constants, mocks
+urllib.request.urlopen via JiraAPIMock, then runs main() and asserts on
+Jira API calls made and the updated mapping.json.
+"""
+
+import json
+from unittest.mock import patch
+
+import pytest
+
+from conftest import (
+    JiraAPIMock,
+    github_item,
+    import_script,
+    write_config,
+    write_github_data,
+    write_mapping,
+)
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def sync_mod(tmp_path, monkeypatch):
+    """Import the sync script with all I/O redirected to tmp_path."""
+    monkeypatch.setenv("ATLASSIAN_OAUTH_TOKEN", "test-token")
+    monkeypatch.setenv("JIRA_EMAIL", "test@test.com")
+    mod = import_script("sync_jira", "sync-github-to-jira.py")
+    monkeypatch.setattr(mod, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(mod, "CONFIG_FILE", tmp_path / "config.json")
+    sync_dir = tmp_path / "data" / "sync"
+    monkeypatch.setattr(mod, "SYNC_DIR", sync_dir)
+    monkeypatch.setattr(mod, "GH_DATA_FILE", sync_dir / "github-project-issues.json")
+    monkeypatch.setattr(mod, "MAPPING_FILE", sync_dir / "mapping.json")
+    monkeypatch.setattr(mod, "DRY_RUN", False)
+    return mod
+
+
+def _read_mapping(tmp_path):
+    return json.loads((tmp_path / "data" / "sync" / "mapping.json").read_text())
+
+
+def _existing_mapping(number, jira_key, repo="konveyor/tackle2-hub", engineer="alice-dev"):
+    """Build a mapping entry for an already-tracked item."""
+    return {
+        "github_url": f"https://github.com/{repo}/issues/{number}",
+        "github_repo": repo,
+        "github_number": number,
+        "github_title": f"Test issue {number}",
+        "jira_key": jira_key,
+        "jira_url": f"https://test.atlassian.net/browse/{jira_key}",
+        "created_at": "2026-04-14T10:00:00+00:00",
+        "last_synced": "2026-04-14T10:00:00+00:00",
+        "engineer": engineer,
+        "sync_source": "auto",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Linked items
+# ---------------------------------------------------------------------------
+
+
+class TestLinkedItems:
+
+    def test_assigns_engineer(self, sync_mod, tmp_path):
+        """An item with a Jira key in its GH body gets the engineer assigned."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(1, linked_jira_keys=["MTA-100"])])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW", assignee_id=None)
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.edits) == 1
+        key, fields = jira.edits[0]
+        assert key == "MTA-100"
+        assert fields["assignee"]["accountId"] == "acc-scott"
+
+        mapping = _read_mapping(tmp_path)
+        assert len(mapping["mappings"]) == 1
+        assert mapping["mappings"][0]["jira_key"] == "MTA-100"
+        assert mapping["mappings"][0]["sync_source"] == "linked"
+
+    def test_skips_if_already_assigned(self, sync_mod, tmp_path):
+        """No edit is made when the correct engineer is already assigned."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(1, linked_jira_keys=["MTA-100"])])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-scott")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.edits) == 0
+
+
+# ---------------------------------------------------------------------------
+# Status sync
+# ---------------------------------------------------------------------------
+
+
+class TestStatusSync:
+
+    def test_transitions_mapped_item(self, sync_mod, tmp_path):
+        """A mapped item with a changed board status triggers a Jira transition."""
+        write_config(tmp_path)
+        write_github_data(
+            tmp_path,
+            [github_item(1, board_status="\U0001f3d7 In progress")],
+        )
+        write_mapping(tmp_path, mappings=[_existing_mapping(1, "MTA-200")])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="NEW")
+        jira.add_transitions("MTA-200", [{"id": "21", "to": "IN PROGRESS"}])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert ("MTA-200", "21") in jira.transitioned
+
+    def test_preserves_do_not_touch_bug(self, sync_mod, tmp_path):
+        """Bug tickets in POST status are never regressed."""
+        write_config(tmp_path)
+        write_github_data(
+            tmp_path,
+            [github_item(1, board_status="\U0001f3d7 In progress", suggested_jira_type="Bug")],
+        )
+        write_mapping(tmp_path, mappings=[_existing_mapping(1, "MTA-200")])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="POST", issue_type="Bug")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.transitioned) == 0
+
+    def test_preserves_do_not_touch_story(self, sync_mod, tmp_path):
+        """Story tickets in DEV COMPLETE status are never regressed."""
+        write_config(tmp_path)
+        write_github_data(
+            tmp_path,
+            [github_item(1, board_status="\U0001f3d7 In progress")],
+        )
+        write_mapping(tmp_path, mappings=[_existing_mapping(1, "MTA-200")])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="DEV COMPLETE")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.transitioned) == 0
+
+    def test_merged_pr_transitions_bug_to_post(self, sync_mod, tmp_path):
+        """Bug with a merged PR uses pr_merged mapping to transition to POST."""
+        write_config(tmp_path)
+        write_github_data(
+            tmp_path,
+            [github_item(
+                1,
+                board_status="\U0001f3d7 In progress",
+                suggested_jira_type="Bug",
+                has_merged_pr=True,
+            )],
+        )
+        write_mapping(tmp_path, mappings=[_existing_mapping(1, "MTA-200")])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="ASSIGNED", issue_type="Bug")
+        jira.add_transitions("MTA-200", [{"id": "31", "to": "POST"}])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert ("MTA-200", "31") in jira.transitioned
+
+    def test_already_in_sync_skipped(self, sync_mod, tmp_path):
+        """No transition when Jira status already matches the target."""
+        write_config(tmp_path)
+        write_github_data(
+            tmp_path,
+            [github_item(1, board_status="\U0001f3d7 In progress")],
+        )
+        write_mapping(tmp_path, mappings=[_existing_mapping(1, "MTA-200")])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="IN PROGRESS")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.transitioned) == 0
+
+
+# ---------------------------------------------------------------------------
+# New items
+# ---------------------------------------------------------------------------
+
+
+class TestNewItems:
+
+    def test_creates_on_approval(self, sync_mod, tmp_path, monkeypatch):
+        """New items approved by the user are created as Jira tickets."""
+        write_config(tmp_path)
+        write_github_data(
+            tmp_path,
+            [github_item(1, title="New feature request")],
+        )
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        fields = jira.created[0]["fields"]
+        assert "New feature request" in fields["summary"]
+        assert fields["project"]["key"] == "MTA"
+        assert fields["assignee"]["accountId"] == "acc-scott"
+        assert "github-sync" in fields["labels"]
+
+        mapping = _read_mapping(tmp_path)
+        assert len(mapping["mappings"]) == 1
+        assert mapping["mappings"][0]["sync_source"] == "auto"
+
+    def test_declined_items_not_created(self, sync_mod, tmp_path, monkeypatch):
+        """Items declined by the user are not created."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(1), github_item(2)])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "none")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 0
+
+    def test_selective_approval(self, sync_mod, tmp_path, monkeypatch):
+        """Only selected items are created when user enters specific numbers."""
+        write_config(tmp_path)
+        write_github_data(
+            tmp_path,
+            [github_item(1, title="First"), github_item(2, title="Second")],
+        )
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "2")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        assert "Second" in jira.created[0]["fields"]["summary"]
+
+
+# ---------------------------------------------------------------------------
+# Dry-run mode
+# ---------------------------------------------------------------------------
+
+
+class TestDryRun:
+
+    def test_no_jira_writes(self, sync_mod, tmp_path, monkeypatch):
+        """Dry-run mode does not create tickets, assign engineers, or update mapping."""
+        monkeypatch.setattr(sync_mod, "DRY_RUN", True)
+        write_config(tmp_path)
+        write_github_data(
+            tmp_path,
+            [
+                github_item(1, linked_jira_keys=["MTA-100"]),
+                github_item(2, title="New item"),
+            ],
+        )
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW", assignee_id=None)
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.edits) == 0
+        assert len(jira.created) == 0
+        mapping = _read_mapping(tmp_path)
+        assert len(mapping["mappings"]) == 0
+
+
+# ---------------------------------------------------------------------------
+# Full sync (all categories together)
+# ---------------------------------------------------------------------------
+
+
+class TestFullSync:
+
+    def test_all_categories_processed(self, sync_mod, tmp_path, monkeypatch):
+        """A sync with linked, mapped, and new items processes all correctly."""
+        write_config(tmp_path)
+        write_github_data(
+            tmp_path,
+            [
+                github_item(1, linked_jira_keys=["MTA-100"]),
+                github_item(2, board_status="\U0001f3d7 In progress"),
+                github_item(3, title="Brand new issue"),
+            ],
+        )
+        write_mapping(tmp_path, mappings=[_existing_mapping(2, "MTA-200")])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW", assignee_id=None)
+        jira.add_issue("MTA-200", status="NEW")
+        jira.add_transitions("MTA-200", [{"id": "21", "to": "IN PROGRESS"}])
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        # Linked: engineer assigned to MTA-100
+        assert any(k == "MTA-100" for k, _ in jira.edits)
+        # Mapped: MTA-200 transitioned to IN PROGRESS
+        assert ("MTA-200", "21") in jira.transitioned
+        # New: one ticket created
+        assert len(jira.created) == 1
+        # Mapping has: pre-existing (item 2) + linked (item 1) + new (item 3)
+        mapping = _read_mapping(tmp_path)
+        assert len(mapping["mappings"]) == 3
