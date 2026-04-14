@@ -391,6 +391,7 @@ def process_new_items(items: list[dict], config: dict,
     board_id = jira_cfg.get("board_id")
 
     # Display proposals
+    status_map = jira_cfg.get("status_mapping", {})
     print(f"\n{BOLD}=== GITHUB ISSUES WITHOUT JIRA TRACKER ==={RESET}\n")
     for i, item in enumerate(items, 1):
         repo_short = item["repo"].split("/")[1]
@@ -399,10 +400,16 @@ def process_new_items(items: list[dict], config: dict,
         labels = [l for l in item.get("labels", []) if "kind" in l or "bug" in l or "priority" in l]
         label_str = ", ".join(labels[:3]) if labels else "no labels"
 
+        # Resolve the Jira status the new ticket will get
+        jira_type = item["suggested_jira_type"]
+        board_status = item.get("board_status", "")
+        type_map = status_map.get(jira_type, {})
+        target_jira_status = type_map.get(board_status) or "NEW"
+
         print(f"  {BOLD}{i}.{RESET} [{repo_short}#{item['number']}] {item['title'][:65]}")
         print(f"     {item['url']}")
-        print(f"     Engineer: {eng_name} ({eng_login}) | Board: {item.get('board_status', 'n/a')} | Type: {item['suggested_jira_type']}")
-        print(f"     Labels: {label_str}")
+        print(f"     Engineer: {eng_name} ({eng_login}) | Board: {board_status or 'n/a'} | Type: {jira_type}")
+        print(f"     Jira status: {target_jira_status} | Labels: {label_str}")
         print()
 
     if dry_run:
@@ -526,7 +533,7 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
         jira_key = item.get("_jira_key")
         board_status = item.get("board_status")
 
-        if not jira_key or not board_status:
+        if not jira_key:
             continue
 
         # Look up status mapping by Jira issue type (Bug vs Story have different workflows)
@@ -539,7 +546,7 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
         if item.get("has_merged_pr") and "pr_merged" in type_map:
             target_jira_status = type_map["pr_merged"]
         else:
-            target_jira_status = type_map.get(board_status)
+            target_jira_status = type_map.get(board_status) or "NEW"
 
         if not target_jira_status:
             continue
