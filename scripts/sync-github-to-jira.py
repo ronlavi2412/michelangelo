@@ -484,7 +484,14 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
         if not jira_key or not board_status:
             continue
 
-        target_jira_status = status_map.get(board_status)
+        # Look up status mapping by Jira issue type (Bug vs Story have different workflows)
+        jira_type = item.get("suggested_jira_type", "Story")
+        type_map = status_map.get(jira_type)
+        if not type_map:
+            # Fallback: try status_map as a flat dict (backwards compat)
+            type_map = status_map if not any(isinstance(v, dict) for v in status_map.values()) else {}
+
+        target_jira_status = type_map.get(board_status)
         if not target_jira_status:
             continue
 

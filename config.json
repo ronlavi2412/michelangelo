@@ -21,12 +21,19 @@
     "sprint_name": "MIG-NET-Frontend Sprint 1",
     "sprint_id": null,
     "status_mapping": {
-      "📋 Backlog": "NEW",
-      "🔖 Ready": "NEW",
-      "🏗 In progress": "ASSIGNED",
-      "✅ Done": "MODIFIED"
-    },
-    "new_issue_status": "NEW"
+      "Bug": {
+        "📋 Backlog": "NEW",
+        "🔖 Ready": "NEW",
+        "🏗 In progress": "ASSIGNED",
+        "✅ Done": "MODIFIED"
+      },
+      "Story": {
+        "📋 Backlog": "NEW",
+        "🔖 Ready": "TO DO",
+        "🏗 In progress": "IN PROGRESS",
+        "✅ Done": "DEV COMPLETE"
+      }
+    }
   },
   "engineers": {
     "alice-dev": {
