@@ -20,6 +20,7 @@
     "sprint_field": "customfield_10020",
     "sprint_name": "MIG-NET-Frontend Sprint 1",
     "sprint_id": null,
+    "board_id": 11806,
     "status_mapping": {
       "Bug": {
         "📋 Backlog": "NEW",

@@ -38,6 +38,7 @@ MAPPING_FILE = SYNC_DIR / "mapping.json"
 # Set from config in main()
 JIRA_BASE = ""
 JIRA_API = ""
+JIRA_AGILE_API = ""
 
 DRY_RUN = "--dry-run" in sys.argv
 
@@ -192,6 +193,27 @@ def jira_get_transitions(key: str) -> list[dict]:
     """Get available transitions for an issue."""
     result = jira_request(f"issue/{key}/transitions")
     return result.get("transitions", []) if result else []
+
+
+def jira_rank_to_top(key: str, board_id: int) -> bool:
+    """Rank an issue at the top of the board's backlog."""
+    backlog_url = f"{JIRA_AGILE_API}/board/{board_id}/backlog?maxResults=1&fields=key"
+    result = jira_request(backlog_url)
+
+    if result and result.get("issues"):
+        top_key = result["issues"][0]["key"]
+        if top_key != key:
+            rank_url = f"{JIRA_AGILE_API}/issue/rank"
+            try:
+                jira_request(rank_url, method="PUT", data={
+                    "issues": [key],
+                    "rankBeforeIssue": top_key,
+                })
+                return True
+            except RuntimeError as e:
+                print(f"{RED}ERROR:{RESET} Failed to rank {key} to top: {e}")
+                return False
+    return True
 
 
 # --- Data Loading ---
@@ -363,7 +385,7 @@ def process_new_items(items: list[dict], config: dict,
     engineers = config.get("engineers", {})
     jira_cfg = config.get("jira", {})
     project = jira_cfg.get("project", "MTA")
-    sprint_id = jira_cfg.get("sprint_id")
+    board_id = jira_cfg.get("board_id")
 
     # Display proposals
     print(f"\n{BOLD}=== GITHUB ISSUES WITHOUT JIRA TRACKER ==={RESET}\n")
@@ -381,7 +403,8 @@ def process_new_items(items: list[dict], config: dict,
         print()
 
     if dry_run:
-        print(f"{YELLOW}DRY RUN:{RESET} Would ask to create {len(items)} Jira tickets")
+        rank_msg = " and rank to top of backlog" if jira_cfg.get("board_id") else ""
+        print(f"{YELLOW}DRY RUN:{RESET} Would ask to create {len(items)} Jira tickets{rank_msg}")
         return [f"  {YELLOW}DRY RUN{RESET} {len(items)} items would be proposed"], 0, len(items)
 
     # Ask for approval
@@ -440,15 +463,20 @@ def process_new_items(items: list[dict], config: dict,
                 description=description,
                 assignee_id=assignee_id,
                 labels=["github-sync", "konveyor"],
-                sprint_id=sprint_id,
                 github_url=item["url"],
             )
 
             if result and "key" in result:
                 jira_key = result["key"]
                 created += 1
+
+                ranked = False
+                if board_id:
+                    ranked = jira_rank_to_top(jira_key, board_id)
+
+                rank_str = ", ranked to top" if ranked else ""
                 actions.append(
-                    f"  {GREEN}CREATED{RESET} {jira_key} <- {repo_short}#{item['number']} ({item['suggested_jira_type']}, {eng_name})"
+                    f"  {GREEN}CREATED{RESET} {jira_key} <- {repo_short}#{item['number']} ({item['suggested_jira_type']}, {eng_name}{rank_str})"
                 )
 
                 # Add to mapping
@@ -556,9 +584,10 @@ def main():
     config = load_json(CONFIG_FILE)
 
     # Set module-level Jira URL from config
-    global JIRA_BASE, JIRA_API
+    global JIRA_BASE, JIRA_API, JIRA_AGILE_API
     JIRA_BASE = config["jira"]["base_url"]
     JIRA_API = f"{JIRA_BASE}/rest/api/3"
+    JIRA_AGILE_API = f"{JIRA_BASE}/rest/agile/1.0"
 
     # Load data
     if not GH_DATA_FILE.exists():
@@ -657,14 +686,11 @@ def main():
     print(f"  Total mappings: {len(mappings)}")
     print(f"  Mapping file: {MAPPING_FILE}")
 
-    sprint_id = jira_cfg.get("sprint_id")
-    sprint_name = jira_cfg.get("sprint_name")
-    if sprint_id:
-        print(f"  Sprint: {sprint_name} (ID: {sprint_id})")
-    elif sprint_name:
-        print(f"  {YELLOW}Sprint not yet configured{RESET} ('{sprint_name}' - set sprint_id in config.json)")
+    board_id = jira_cfg.get("board_id")
+    if board_id:
+        print(f"  Backlog: board {board_id} (new tickets ranked to top)")
     else:
-        print(f"  Sprint: not configured")
+        print(f"  {YELLOW}Board not configured{RESET} (set board_id in config.json to rank new tickets)")
 
 
 if __name__ == "__main__":
