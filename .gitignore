@@ -2,3 +2,17 @@
 __pycache__/
 *.pyc
 data/sync/github-project-issues.json
+
+# Python packaging
+.venv/
+*.egg-info/
+dist/
+build/
+
+# Claude Code local settings (per-developer)
+.claude/settings.local.json
+
+# Tool caches
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
