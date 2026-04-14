@@ -585,6 +585,116 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
     return actions
 
 
+def process_sprint_audit(config: dict, gh_items: list[dict]) -> list[str]:
+    """Audit Jira sprint issues against GitHub board data (read-only).
+
+    For each issue in the active Jira sprint:
+    1. Find the linked GitHub item via customfield_10747
+    2. Compare Jira status against what the GitHub board_status maps to
+    3. Report mismatches, orphans, and unlinked tickets
+    """
+    actions = []
+    jira_cfg = config.get("jira", {})
+    project = jira_cfg.get("project", "MTA")
+    gh_field = jira_cfg.get("github_issue_field", "customfield_10747")
+    status_map = jira_cfg.get("status_mapping", {})
+
+    # Build lookup structure
+    gh_by_url: dict[str, dict] = {item["url"]: item for item in gh_items}
+
+    # Fetch current sprint issues
+    jql = f"project = {project} AND sprint in openSprints()"
+    fields = ["summary", "status", "labels", "issuetype", gh_field]
+    sprint_issues = jira_search(jql, fields, max_results=200)
+
+    if not sprint_issues:
+        actions.append(f"  {YELLOW}No issues found in the current sprint{RESET}")
+        return actions
+
+    mismatches = []
+    orphans = []
+    unlinked = []
+    in_sync = 0
+
+    for issue in sprint_issues:
+        key = issue["key"]
+        fields_data = issue.get("fields", {})
+        summary = fields_data.get("summary", "")
+        jira_status = fields_data.get("status", {}).get("name", "")
+        jira_type = fields_data.get("issuetype", {}).get("name", "Story")
+        labels = [
+            l.get("name", "") if isinstance(l, dict) else l
+            for l in (fields_data.get("labels") or [])
+        ]
+        github_url = fields_data.get(gh_field) or ""
+
+        # Find GitHub item via the custom field URL
+        gh_item = gh_by_url.get(github_url) if github_url else None
+
+        # Classify items with no GitHub counterpart
+        if gh_item is None:
+            if github_url or "github-sync" in labels:
+                orphans.append((key, summary, jira_status,
+                               f"GH link present but issue not on board: {github_url or 'label only'}"))
+            else:
+                unlinked.append((key, summary, jira_status))
+            continue
+
+        # Status comparison
+        board_status = gh_item.get("board_status")
+        type_map = status_map.get(jira_type, {})
+
+        if gh_item.get("has_merged_pr") and "pr_merged" in type_map:
+            expected_jira_status = type_map["pr_merged"]
+        else:
+            expected_jira_status = type_map.get(board_status)
+
+        if not expected_jira_status:
+            in_sync += 1
+            continue
+
+        if jira_status != expected_jira_status:
+            repo_short = gh_item["repo"].split("/")[1]
+            gh_ref = f"{repo_short}#{gh_item['number']}"
+            mismatches.append((key, summary, jira_status, expected_jira_status,
+                              board_status, gh_ref))
+        else:
+            in_sync += 1
+
+    # Format output
+    if mismatches:
+        actions.append(f"  {RED}STATUS MISMATCHES ({len(mismatches)}):{RESET}")
+        for key, summary, current, expected, board_st, gh_ref in mismatches:
+            actions.append(
+                f"    {RED}MISMATCH{RESET} {key}: Jira={current}, expected={expected} "
+                f"(GH {gh_ref} board=\"{board_st}\")"
+            )
+
+    if orphans:
+        actions.append(f"  {YELLOW}ORPHANED TICKETS ({len(orphans)}):{RESET}")
+        for key, summary, status, reason in orphans:
+            actions.append(
+                f"    {YELLOW}ORPHAN{RESET} {key} ({status}): {reason}"
+            )
+
+    if unlinked:
+        actions.append(f"  {BLUE}UNLINKED TICKETS ({len(unlinked)}):{RESET}")
+        for key, summary, status in unlinked:
+            actions.append(
+                f"    {BLUE}INFO{RESET} {key} ({status}): {summary[:70]}"
+            )
+
+    if not mismatches and not orphans:
+        actions.append(f"  {GREEN}All sprint tickets consistent with GitHub board{RESET}")
+
+    actions.append(
+        f"  Summary: {in_sync} in-sync, {len(mismatches)} mismatches, "
+        f"{len(orphans)} orphans, {len(unlinked)} unlinked"
+    )
+
+    return actions
+
+
 # --- Main ---
 
 
@@ -669,6 +779,14 @@ def main():
         else:
             print(f"  {GREEN}All statuses in sync{RESET}")
         print()
+
+    # Sprint audit (reverse check: Jira sprint -> GitHub)
+    print(f"{BOLD}--- Sprint Audit (Jira -> GitHub) ---{RESET}")
+    audit_actions = process_sprint_audit(config, items)
+    all_actions.extend(audit_actions)
+    for a in audit_actions:
+        print(a)
+    print()
 
     # Process new items (user approval required)
     created_count = 0

@@ -305,6 +305,120 @@ class TestDryRun:
 
 
 # ---------------------------------------------------------------------------
+# Sprint audit (Jira -> GitHub reverse check)
+# ---------------------------------------------------------------------------
+
+
+class TestSprintAudit:
+
+    def _sprint_issue(self, key, status, issue_type="Story",
+                      github_url=None, labels=None):
+        """Build an issue dict as returned by jira_search for sprint JQL."""
+        return {
+            "key": key,
+            "id": str(abs(hash(key))),
+            "fields": {
+                "summary": f"[test] {key}",
+                "status": {"name": status, "id": "1"},
+                "issuetype": {"name": issue_type},
+                "labels": [{"name": l} for l in (labels or [])],
+                "customfield_10747": github_url,
+            },
+        }
+
+    def test_in_sync(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Sprint issue whose Jira status matches the GH board mapping reports consistent."""
+        write_config(tmp_path)
+        gh_url = "https://github.com/konveyor/tackle2-ui/issues/1"
+        write_github_data(tmp_path, [
+            github_item(1, repo="konveyor/tackle2-ui",
+                        board_status="\U0001f3d7 In progress"),
+        ])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        # Sprint JQL returns one issue already in the expected status
+        jira.add_search_result("openSprints()", [
+            self._sprint_issue("MTA-300", "IN PROGRESS", github_url=gh_url),
+        ])
+        monkeypatch.setattr("builtins.input", lambda: "none")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        output = capsys.readouterr().out
+        assert "All sprint tickets consistent" in output
+
+    def test_status_mismatch(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Sprint issue with Jira status not matching GH board is reported as mismatch."""
+        write_config(tmp_path)
+        gh_url = "https://github.com/konveyor/tackle2-ui/issues/1"
+        write_github_data(tmp_path, [
+            github_item(1, repo="konveyor/tackle2-ui",
+                        board_status="\U0001f3d7 In progress"),
+        ])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        # Jira says NEW, but GH board "In progress" maps to IN PROGRESS
+        jira.add_search_result("openSprints()", [
+            self._sprint_issue("MTA-300", "NEW", github_url=gh_url),
+        ])
+        monkeypatch.setattr("builtins.input", lambda: "none")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        output = capsys.readouterr().out
+        assert "MISMATCH" in output
+        assert "MTA-300" in output
+        assert "expected=IN PROGRESS" in output
+
+    def test_orphan_via_custom_field(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Sprint issue with a GH URL that isn't on the board is reported as orphan."""
+        write_config(tmp_path)
+        # No matching GitHub item on the board
+        write_github_data(tmp_path, [
+            github_item(99, repo="konveyor/tackle2-hub"),
+        ])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        jira.add_search_result("openSprints()", [
+            self._sprint_issue("MTA-300", "NEW",
+                               github_url="https://github.com/konveyor/tackle2-ui/issues/999"),
+        ])
+        monkeypatch.setattr("builtins.input", lambda: "none")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        output = capsys.readouterr().out
+        assert "ORPHAN" in output
+        assert "MTA-300" in output
+
+    def test_unlinked_ticket(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Sprint issue with no GH link at all is reported as unlinked."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        jira.add_search_result("openSprints()", [
+            self._sprint_issue("MTA-300", "TO DO"),
+        ])
+        monkeypatch.setattr("builtins.input", lambda: "none")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        output = capsys.readouterr().out
+        assert "INFO" in output
+        assert "MTA-300" in output
+        assert "unlinked" in output
+
+
+# ---------------------------------------------------------------------------
 # Full sync (all categories together)
 # ---------------------------------------------------------------------------
 

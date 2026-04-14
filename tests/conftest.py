@@ -71,7 +71,8 @@ class JiraAPIMock:
         self.transitioned: list[tuple[str, str]] = []
         self._next_id = 500
 
-    def add_issue(self, key, status, assignee_id=None, issue_type="Story"):
+    def add_issue(self, key, status, assignee_id=None, issue_type="Story",
+                  github_url=None, labels=None):
         self.issues[key] = {
             "key": key,
             "id": str(abs(hash(key))),
@@ -81,6 +82,8 @@ class JiraAPIMock:
                 "issuetype": {"name": issue_type},
                 "assignee": {"accountId": assignee_id} if assignee_id else None,
                 "customfield_10020": None,
+                "customfield_10747": github_url,
+                "labels": [{"name": l} for l in (labels or [])],
             },
         }
 
