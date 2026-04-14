@@ -472,8 +472,18 @@ def process_new_items(items: list[dict], config: dict,
     return actions, created, skipped
 
 
+# Statuses managed by downstream processes (builds, QE) — never overwrite these
+BUG_DO_NOT_TOUCH = {"POST", "MODIFIED", "ON_QA", "VERIFIED", "RELEASE PENDING", "Closed"}
+STORY_DO_NOT_TOUCH = {"DEV COMPLETE", "TESTING", "RELEASE PENDING", "Closed"}
+
+
 def process_status_sync(items: list[dict], config: dict) -> list[str]:
-    """Sync status from GitHub board to Jira for mapped items."""
+    """Sync status from GitHub board to Jira for mapped items.
+
+    Only moves tickets forward through the dev portion of the workflow.
+    Never touches tickets that have reached POST (bugs) or DEV COMPLETE (stories)
+    — those are managed by downstream build/QE processes.
+    """
     actions = []
     status_map = config.get("jira", {}).get("status_mapping", {})
 
@@ -488,7 +498,6 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
         jira_type = item.get("suggested_jira_type", "Story")
         type_map = status_map.get(jira_type)
         if not type_map:
-            # Fallback: try status_map as a flat dict (backwards compat)
             type_map = status_map if not any(isinstance(v, dict) for v in status_map.values()) else {}
 
         # If a PR was merged for this issue, use "pr_merged" mapping (e.g., Bug -> POST)
@@ -501,13 +510,18 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
             continue
 
         # Get current Jira status
-        issue = jira_get_issue(jira_key, ["status"])
+        issue = jira_get_issue(jira_key, ["status", "issuetype"])
         if not issue:
             continue
 
         current_status = issue.get("fields", {}).get("status", {}).get("name", "")
         if current_status == target_jira_status:
             continue  # Already in sync
+
+        # Never regress tickets that are past the dev handoff point
+        do_not_touch = BUG_DO_NOT_TOUCH if jira_type == "Bug" else STORY_DO_NOT_TOUCH
+        if current_status in do_not_touch:
+            continue
 
         # Find matching transition
         transitions = jira_get_transitions(jira_key)
