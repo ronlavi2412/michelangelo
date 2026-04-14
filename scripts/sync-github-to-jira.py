@@ -135,6 +135,7 @@ def jira_get_issue(key: str, fields: list[str]) -> dict | None:
 def jira_create_issue(project: str, issue_type: str, summary: str,
                       description: str, assignee_id: str | None = None,
                       labels: list[str] | None = None,
+                      components: list[str] | None = None,
                       sprint_id: int | None = None,
                       github_url: str | None = None) -> dict | None:
     """Create a new Jira issue."""
@@ -157,6 +158,8 @@ def jira_create_issue(project: str, issue_type: str, summary: str,
         fields["assignee"] = {"accountId": assignee_id}
     if labels:
         fields["labels"] = labels
+    if components:
+        fields["components"] = [{"name": c} for c in components]
     if sprint_id:
         fields["customfield_10020"] = sprint_id
     if github_url:
@@ -477,6 +480,7 @@ def process_new_items(items: list[dict], config: dict,
                 description=description,
                 assignee_id=assignee_id,
                 labels=["github-sync", "konveyor"],
+                components=jira_cfg.get("components"),
                 github_url=item["url"],
             )
 

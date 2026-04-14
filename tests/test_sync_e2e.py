@@ -234,6 +234,7 @@ class TestNewItems:
         assert fields["project"]["key"] == "MTA"
         assert fields["assignee"]["accountId"] == "acc-scott"
         assert "github-sync" in fields["labels"]
+        assert fields["components"] == [{"name": "UI"}]
 
         mapping = _read_mapping(tmp_path)
         assert len(mapping["mappings"]) == 1

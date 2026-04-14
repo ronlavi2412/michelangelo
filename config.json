@@ -21,6 +21,7 @@
     "sprint_name": "MIG-NET-Frontend Sprint 1",
     "sprint_id": null,
     "board_id": 11806,
+    "components": ["UI"],
     "status_mapping": {
       "Bug": {
         "📋 Backlog": "NEW",

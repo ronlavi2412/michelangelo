@@ -181,6 +181,7 @@ def write_config(tmp_path):
             "sprint_name": "Test Sprint",
             "sprint_id": 12345,
             "board_id": 100,
+            "components": ["UI"],
             "status_mapping": {
                 "Bug": {
                     "\U0001f4cb Backlog": "NEW",
