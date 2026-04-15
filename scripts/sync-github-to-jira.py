@@ -138,7 +138,8 @@ def jira_create_issue(project: str, issue_type: str, summary: str,
                       components: list[str] | None = None,
                       sprint_id: int | None = None,
                       github_url: str | None = None,
-                      story_points: int | None = None) -> dict | None:
+                      story_points: int | None = None,
+                      priority: str | None = None) -> dict | None:
     """Create a new Jira issue."""
     fields = {
         "project": {"key": project},
@@ -170,6 +171,8 @@ def jira_create_issue(project: str, issue_type: str, summary: str,
     if story_points is not None:
         sp_field = _sync_config.get("jira", {}).get("story_points_field", "customfield_10028")
         fields[sp_field] = story_points
+    if priority:
+        fields["priority"] = {"name": priority}
 
     return jira_request("issue", method="POST", data={"fields": fields})
 
@@ -228,6 +231,14 @@ def resolve_story_points(item: dict, config: dict) -> int | None:
     if not size:
         return None
     return config.get("jira", {}).get("size_to_points_mapping", {}).get(size)
+
+
+def resolve_priority(item: dict, config: dict) -> str | None:
+    """Map GitHub board Priority field to Jira priority name via config."""
+    priority = item.get("priority")
+    if not priority:
+        return None
+    return config.get("jira", {}).get("priority_mapping", {}).get(priority)
 
 
 def find_mapping(mappings: list[dict], github_url: str) -> dict | None:
@@ -323,7 +334,7 @@ def process_linked_items(items: list[dict], config: dict,
     for item in items:
         for jira_key in item["linked_jira_keys"]:
             # Get current issue state
-            issue = jira_get_issue(jira_key, ["summary", "status", "assignee", "customfield_10020", sp_field])
+            issue = jira_get_issue(jira_key, ["summary", "status", "assignee", "customfield_10020", sp_field, "priority"])
             if not issue:
                 actions.append(f"  {YELLOW}SKIP{RESET} {jira_key} (not found in Jira)")
                 continue
@@ -359,6 +370,17 @@ def process_linked_items(items: list[dict], config: dict,
                         changes.append(f"story points set to {story_points}")
                 else:
                     changes.append(f"would set story points to {story_points}")
+
+            # Set priority if available and Jira priority differs
+            jira_priority = resolve_priority(item, config)
+            current_priority = (issue_fields.get("priority") or {}).get("name")
+            if jira_priority and current_priority != jira_priority:
+                if not dry_run:
+                    ok = jira_edit_issue(jira_key, {"priority": {"name": jira_priority}})
+                    if ok:
+                        changes.append(f"priority set to {jira_priority}")
+                else:
+                    changes.append(f"would set priority to {jira_priority}")
 
             # Add to mapping
             existing = find_mapping(mappings, item["url"])
@@ -419,10 +441,16 @@ def process_new_items(items: list[dict], config: dict,
         points = size_mapping.get(size)
         size_str = f"{size} ({points} pts)" if size and points else (size or "n/a")
 
+        # Resolve priority
+        gh_priority = item.get("priority", "")
+        priority_mapping = jira_cfg.get("priority_mapping", {})
+        jira_priority = priority_mapping.get(gh_priority)
+        priority_str = f"{gh_priority} -> {jira_priority}" if gh_priority and jira_priority else (gh_priority or "n/a")
+
         print(f"  {BOLD}{i}.{RESET} [{repo_short}#{item['number']}] {item['title'][:65]}")
         print(f"     {item['url']}")
         print(f"     Engineer: {eng_name} ({eng_login}) | Board: {board_status or 'n/a'} | Type: {jira_type}")
-        print(f"     Jira status: {target_jira_status} | Size: {size_str} | Labels: {label_str}")
+        print(f"     Jira status: {target_jira_status} | Size: {size_str} | Priority: {priority_str} | Labels: {label_str}")
         print()
 
     if dry_run:
@@ -483,6 +511,7 @@ def process_new_items(items: list[dict], config: dict,
         )
 
         story_points = resolve_story_points(item, config)
+        priority = resolve_priority(item, config)
 
         try:
             result = jira_create_issue(
@@ -495,6 +524,7 @@ def process_new_items(items: list[dict], config: dict,
                 components=jira_cfg.get("components"),
                 github_url=item["url"],
                 story_points=story_points,
+                priority=priority,
             )
 
             if result and "key" in result:

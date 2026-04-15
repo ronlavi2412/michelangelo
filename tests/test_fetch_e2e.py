@@ -61,6 +61,7 @@ def _gql_item(
     assignee="alice-dev",
     status="\U0001f3d7 In progress",
     size=None,
+    priority=None,
     labels=None,
     body="",
     is_pr=False,
@@ -90,6 +91,8 @@ def _gql_item(
         fv_nodes.append({"name": status, "field": {"name": "Status"}})
     if size:
         fv_nodes.append({"name": size, "field": {"name": "Size"}})
+    if priority:
+        fv_nodes.append({"name": priority, "field": {"name": "Priority"}})
     return {"id": f"node-{number}", "content": content, "fieldValues": {"nodes": fv_nodes}}
 
 
@@ -269,6 +272,22 @@ class TestFetchGraphQL:
         with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
             fetch_mod.main()
         assert _read_output(tmp_path)["items"][0]["size"] is None
+
+    def test_priority_extracted(self, fetch_mod, tmp_path):
+        """Priority field from Projects v2 is extracted into the item data."""
+        write_config(tmp_path)
+        nodes = [_gql_item(1, priority="\U0001f3d4 High")]
+        with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
+            fetch_mod.main()
+        assert _read_output(tmp_path)["items"][0]["priority"] == "\U0001f3d4 High"
+
+    def test_priority_none_when_absent(self, fetch_mod, tmp_path):
+        """Items without a Priority field have priority=None."""
+        write_config(tmp_path)
+        nodes = [_gql_item(1)]
+        with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
+            fetch_mod.main()
+        assert _read_output(tmp_path)["items"][0]["priority"] is None
 
     def test_merged_pr_detected(self, fetch_mod, tmp_path):
         """Issues closed by a merged PR have has_merged_pr=True."""

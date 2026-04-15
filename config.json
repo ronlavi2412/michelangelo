@@ -29,6 +29,12 @@
       "🐇 Small": 5,
       "🦔 Tiny": 2
     },
+    "priority_mapping": {
+      "🌋 Urgent": "Blocker",
+      "🏔 High": "Major",
+      "🏕 Medium": "Normal",
+      "🏝 Low": "Minor"
+    },
     "components": ["UI"],
     "status_mapping": {
       "Bug": {

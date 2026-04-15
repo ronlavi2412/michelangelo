@@ -72,7 +72,7 @@ class JiraAPIMock:
         self._next_id = 500
 
     def add_issue(self, key, status, assignee_id=None, issue_type="Story",
-                  github_url=None, labels=None):
+                  github_url=None, labels=None, priority=None):
         self.issues[key] = {
             "key": key,
             "id": str(abs(hash(key))),
@@ -81,6 +81,7 @@ class JiraAPIMock:
                 "status": {"name": status, "id": "1"},
                 "issuetype": {"name": issue_type},
                 "assignee": {"accountId": assignee_id} if assignee_id else None,
+                "priority": {"name": priority} if priority else None,
                 "customfield_10020": None,
                 "customfield_10028": None,
                 "customfield_10747": github_url,
@@ -190,6 +191,12 @@ def write_config(tmp_path):
                 "\U0001f407 Small": 5,
                 "\U0001f994 Tiny": 2,
             },
+            "priority_mapping": {
+                "\U0001f30b Urgent": "Blocker",
+                "\U0001f3d4 High": "Major",
+                "\U0001f3d5 Medium": "Normal",
+                "\U0001f3dd Low": "Minor",
+            },
             "components": ["UI"],
             "status_mapping": {
                 "Bug": {
@@ -258,6 +265,7 @@ def github_item(number, repo="konveyor/tackle2-hub", assignee="alice-dev", **kw)
         "board_status": kw.get("board_status", "\U0001f3d7 In progress"),
         "sprint": kw.get("sprint"),
         "size": kw.get("size"),
+        "priority": kw.get("priority"),
         "labels": kw.get("labels", []),
         "linked_jira_keys": kw.get("linked_jira_keys", []),
         "linked_issues": kw.get("linked_issues", []),
