@@ -16,7 +16,7 @@
   "jira": {
     "base_url": "https://your-org.atlassian.net",
     "project": "MTA",
-    "github_issue_field": "customfield_10747",
+    "github_issue_field": null,
     "sprint_field": "customfield_10020",
     "sprint_name": "MIG-NET-Frontend Sprint 1",
     "sprint_id": null,
@@ -38,17 +38,17 @@
     "components": ["UI"],
     "status_mapping": {
       "Bug": {
-        "📋 Backlog": "NEW",
-        "🔖 Ready": "NEW",
+        "📋 Backlog": "New",
+        "🔖 Ready": "New",
         "🏗 In progress": "ASSIGNED",
         "✅ Done": "POST",
         "pr_merged": "POST"
       },
       "Story": {
-        "📋 Backlog": "NEW",
-        "🔖 Ready": "TO DO",
-        "🏗 In progress": "IN PROGRESS",
-        "✅ Done": "DEV COMPLETE"
+        "📋 Backlog": "New",
+        "🔖 Ready": "To Do",
+        "🏗 In progress": "In Progress",
+        "✅ Done": "Dev Complete"
       }
     }
   },

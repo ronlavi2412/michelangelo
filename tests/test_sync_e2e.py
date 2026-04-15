@@ -31,6 +31,7 @@ def sync_mod(tmp_path, monkeypatch):
     """Import the sync script with all I/O redirected to tmp_path."""
     monkeypatch.setenv("ATLASSIAN_OAUTH_TOKEN", "test-token")
     monkeypatch.setenv("JIRA_EMAIL", "test@test.com")
+    monkeypatch.setenv("GITHUB_PAT", "ghp_test_token")
     mod = import_script("sync_jira", "sync-github-to-jira.py")
     monkeypatch.setattr(mod, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(mod, "CONFIG_FILE", tmp_path / "config.json")
@@ -215,8 +216,8 @@ class TestStatusSync:
         write_mapping(tmp_path, mappings=[_existing_mapping(1, "MTA-200")])
 
         jira = JiraAPIMock()
-        jira.add_issue("MTA-200", status="NEW")
-        jira.add_transitions("MTA-200", [{"id": "21", "to": "IN PROGRESS"}])
+        jira.add_issue("MTA-200", status="New")
+        jira.add_transitions("MTA-200", [{"id": "21", "to": "In Progress"}])
 
         with patch("urllib.request.urlopen", side_effect=jira.handle):
             sync_mod.main()
@@ -241,7 +242,7 @@ class TestStatusSync:
         assert len(jira.transitioned) == 0
 
     def test_preserves_do_not_touch_story(self, sync_mod, tmp_path):
-        """Story tickets in DEV COMPLETE status are never regressed."""
+        """Story tickets in Dev Complete status are never regressed."""
         write_config(tmp_path)
         write_github_data(
             tmp_path,
@@ -250,7 +251,7 @@ class TestStatusSync:
         write_mapping(tmp_path, mappings=[_existing_mapping(1, "MTA-200")])
 
         jira = JiraAPIMock()
-        jira.add_issue("MTA-200", status="DEV COMPLETE")
+        jira.add_issue("MTA-200", status="Dev Complete")
 
         with patch("urllib.request.urlopen", side_effect=jira.handle):
             sync_mod.main()
@@ -290,7 +291,7 @@ class TestStatusSync:
         write_mapping(tmp_path, mappings=[_existing_mapping(1, "MTA-200")])
 
         jira = JiraAPIMock()
-        jira.add_issue("MTA-200", status="IN PROGRESS")
+        jira.add_issue("MTA-200", status="In Progress")
 
         with patch("urllib.request.urlopen", side_effect=jira.handle):
             sync_mod.main()
@@ -484,8 +485,7 @@ class TestDryRun:
 
 class TestSprintAudit:
 
-    def _sprint_issue(self, key, status, issue_type="Story",
-                      github_url=None, labels=None):
+    def _sprint_issue(self, key, status, issue_type="Story", labels=None):
         """Build an issue dict as returned by jira_search for sprint JQL."""
         return {
             "key": key,
@@ -495,24 +495,24 @@ class TestSprintAudit:
                 "status": {"name": status, "id": "1"},
                 "issuetype": {"name": issue_type},
                 "labels": [{"name": l} for l in (labels or [])],
-                "customfield_10747": github_url,
             },
         }
 
     def test_in_sync(self, sync_mod, tmp_path, monkeypatch, capsys):
         """Sprint issue whose Jira status matches the GH board mapping reports consistent."""
         write_config(tmp_path)
-        gh_url = "https://github.com/konveyor/tackle2-ui/issues/1"
         write_github_data(tmp_path, [
             github_item(1, repo="konveyor/tackle2-ui",
                         board_status="\U0001f3d7 In progress"),
         ])
-        write_mapping(tmp_path)
+        # Mapping links MTA-300 to the GitHub issue
+        write_mapping(tmp_path, mappings=[
+            _existing_mapping(1, "MTA-300", repo="konveyor/tackle2-ui"),
+        ])
 
         jira = JiraAPIMock()
-        # Sprint JQL returns one issue already in the expected status
         jira.add_search_result("openSprints()", [
-            self._sprint_issue("MTA-300", "IN PROGRESS", github_url=gh_url),
+            self._sprint_issue("MTA-300", "In Progress"),
         ])
         monkeypatch.setattr("builtins.input", lambda: "none")
 
@@ -525,17 +525,19 @@ class TestSprintAudit:
     def test_status_mismatch(self, sync_mod, tmp_path, monkeypatch, capsys):
         """Sprint issue with Jira status not matching GH board is reported as mismatch."""
         write_config(tmp_path)
-        gh_url = "https://github.com/konveyor/tackle2-ui/issues/1"
         write_github_data(tmp_path, [
             github_item(1, repo="konveyor/tackle2-ui",
                         board_status="\U0001f3d7 In progress"),
         ])
-        write_mapping(tmp_path)
+        # Mapping links MTA-300 to the GitHub issue
+        write_mapping(tmp_path, mappings=[
+            _existing_mapping(1, "MTA-300", repo="konveyor/tackle2-ui"),
+        ])
 
         jira = JiraAPIMock()
-        # Jira says NEW, but GH board "In progress" maps to IN PROGRESS
+        # Jira says New, but GH board "In progress" maps to "In Progress"
         jira.add_search_result("openSprints()", [
-            self._sprint_issue("MTA-300", "NEW", github_url=gh_url),
+            self._sprint_issue("MTA-300", "New"),
         ])
         monkeypatch.setattr("builtins.input", lambda: "none")
 
@@ -545,21 +547,22 @@ class TestSprintAudit:
         output = capsys.readouterr().out
         assert "MISMATCH" in output
         assert "MTA-300" in output
-        assert "expected=IN PROGRESS" in output
+        assert "expected=In Progress" in output
 
-    def test_orphan_via_custom_field(self, sync_mod, tmp_path, monkeypatch, capsys):
-        """Sprint issue with a GH URL that isn't on the board is reported as orphan."""
+    def test_orphan_via_mapping(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Sprint issue mapped to a GH URL not on the board is reported as orphan."""
         write_config(tmp_path)
-        # No matching GitHub item on the board
+        # Board has issue 99, but MTA-300 is mapped to issue 999 (not on board)
         write_github_data(tmp_path, [
             github_item(99, repo="konveyor/tackle2-hub"),
         ])
-        write_mapping(tmp_path)
+        write_mapping(tmp_path, mappings=[
+            _existing_mapping(999, "MTA-300", repo="konveyor/tackle2-ui"),
+        ])
 
         jira = JiraAPIMock()
         jira.add_search_result("openSprints()", [
-            self._sprint_issue("MTA-300", "NEW",
-                               github_url="https://github.com/konveyor/tackle2-ui/issues/999"),
+            self._sprint_issue("MTA-300", "New"),
         ])
         monkeypatch.setattr("builtins.input", lambda: "none")
 
@@ -571,14 +574,14 @@ class TestSprintAudit:
         assert "MTA-300" in output
 
     def test_unlinked_ticket(self, sync_mod, tmp_path, monkeypatch, capsys):
-        """Sprint issue with no GH link at all is reported as unlinked."""
+        """Sprint issue with no mapping at all is reported as unlinked."""
         write_config(tmp_path)
         write_github_data(tmp_path, [])
         write_mapping(tmp_path)
 
         jira = JiraAPIMock()
         jira.add_search_result("openSprints()", [
-            self._sprint_issue("MTA-300", "TO DO"),
+            self._sprint_issue("MTA-300", "To Do"),
         ])
         monkeypatch.setattr("builtins.input", lambda: "none")
 
@@ -612,9 +615,9 @@ class TestFullSync:
         write_mapping(tmp_path, mappings=[_existing_mapping(2, "MTA-200")])
 
         jira = JiraAPIMock()
-        jira.add_issue("MTA-100", status="NEW", assignee_id=None)
-        jira.add_issue("MTA-200", status="NEW")
-        jira.add_transitions("MTA-200", [{"id": "21", "to": "IN PROGRESS"}])
+        jira.add_issue("MTA-100", status="New", assignee_id=None)
+        jira.add_issue("MTA-200", status="New")
+        jira.add_transitions("MTA-200", [{"id": "21", "to": "In Progress"}])
         monkeypatch.setattr("builtins.input", lambda: "all")
 
         with patch("urllib.request.urlopen", side_effect=jira.handle):
@@ -622,10 +625,90 @@ class TestFullSync:
 
         # Linked: engineer assigned to MTA-100
         assert any(k == "MTA-100" for k, _ in jira.edits)
-        # Mapped: MTA-200 transitioned to IN PROGRESS
+        # Mapped: MTA-200 transitioned to In Progress
         assert ("MTA-200", "21") in jira.transitioned
         # New: one ticket created
         assert len(jira.created) == 1
         # Mapping has: pre-existing (item 2) + linked (item 1) + new (item 3)
         mapping = _read_mapping(tmp_path)
         assert len(mapping["mappings"]) == 3
+
+
+# ---------------------------------------------------------------------------
+# Remote links and GitHub comments
+# ---------------------------------------------------------------------------
+
+
+class TestRemoteLinkAndComment:
+
+    def test_remote_link_added_on_creation(self, sync_mod, tmp_path, monkeypatch):
+        """Creating a Jira ticket adds a remote link to the GitHub issue."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(42, repo="konveyor/tackle2-ui", title="New feature"),
+        ])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        assert len(jira.remote_links) == 1
+        key, link_obj = jira.remote_links[0]
+        assert key == "MTA-500"
+        assert link_obj["url"] == "https://github.com/konveyor/tackle2-ui/issues/42"
+        assert "tackle2-ui#42" in link_obj["title"]
+
+    def test_github_comment_posted_on_creation(self, sync_mod, tmp_path, monkeypatch):
+        """Creating a Jira ticket posts a comment on the GitHub issue."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(42, repo="konveyor/tackle2-ui", title="New feature"),
+        ])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.github_comments) == 1
+        repo, number, body = jira.github_comments[0]
+        assert repo == "konveyor/tackle2-ui"
+        assert number == 42
+        assert "MTA-500" in body
+        assert "test.atlassian.net/browse/MTA-500" in body
+
+    def test_no_remote_link_or_comment_on_decline(self, sync_mod, tmp_path, monkeypatch):
+        """Declined items get no remote link or GitHub comment."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(1)])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "none")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.remote_links) == 0
+        assert len(jira.github_comments) == 0
+
+    def test_no_remote_link_or_comment_in_dry_run(self, sync_mod, tmp_path, monkeypatch):
+        """Dry-run mode does not create remote links or GitHub comments."""
+        monkeypatch.setattr(sync_mod, "DRY_RUN", True)
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(1)])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.remote_links) == 0
+        assert len(jira.github_comments) == 0

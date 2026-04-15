@@ -55,6 +55,7 @@ if "--approve" in sys.argv:
 
 # Module-level state (set in main)
 _jira_creds: dict = {}
+_github_pat: str = ""
 _sync_config: dict = {}
 
 # ANSI colors
@@ -136,8 +137,6 @@ def jira_create_issue(project: str, issue_type: str, summary: str,
                       description: str, assignee_id: str | None = None,
                       labels: list[str] | None = None,
                       components: list[str] | None = None,
-                      sprint_id: int | None = None,
-                      github_url: str | None = None,
                       story_points: int | None = None,
                       priority: str | None = None) -> dict | None:
     """Create a new Jira issue."""
@@ -162,12 +161,6 @@ def jira_create_issue(project: str, issue_type: str, summary: str,
         fields["labels"] = labels
     if components:
         fields["components"] = [{"name": c} for c in components]
-    if sprint_id:
-        fields["customfield_10020"] = sprint_id
-    if github_url:
-        # Store GitHub URL in the configured field (default: customfield_10747)
-        gh_field = _sync_config.get("jira", {}).get("github_issue_field", "customfield_10747")
-        fields[gh_field] = github_url
     if story_points is not None:
         sp_field = _sync_config.get("jira", {}).get("story_points_field", "customfield_10028")
         fields[sp_field] = story_points
@@ -184,6 +177,20 @@ def jira_edit_issue(key: str, fields: dict) -> bool:
         return True
     except RuntimeError as e:
         print(f"{RED}ERROR:{RESET} Failed to edit {key}: {e}")
+        return False
+
+
+def jira_add_remote_link(key: str, url: str, title: str) -> bool:
+    """Add a remote web link to a Jira issue."""
+    try:
+        jira_request(
+            f"issue/{key}/remotelink",
+            method="POST",
+            data={"object": {"url": url, "title": title}},
+        )
+        return True
+    except RuntimeError as e:
+        print(f"{RED}ERROR:{RESET} Failed to add remote link to {key}: {e}")
         return False
 
 
@@ -206,6 +213,27 @@ def jira_get_transitions(key: str) -> list[dict]:
     result = jira_request(f"issue/{key}/transitions")
     return result.get("transitions", []) if result else []
 
+
+
+# --- GitHub API ---
+
+
+def github_add_comment(repo: str, issue_number: int, body: str) -> bool:
+    """Add a comment to a GitHub issue."""
+    url = f"https://api.github.com/repos/{repo}/issues/{issue_number}/comments"
+    headers = {
+        "Authorization": f"bearer {_github_pat}",
+        "Accept": "application/vnd.github.v3+json",
+        "Content-Type": "application/json",
+    }
+    data = json.dumps({"body": body}).encode()
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status == 201
+    except urllib.error.HTTPError as e:
+        print(f"{RED}ERROR:{RESET} Failed to comment on {repo}#{issue_number}: {e.code}")
+        return False
 
 
 # --- Data Loading ---
@@ -252,26 +280,15 @@ def find_mapping(mappings: list[dict], github_url: str) -> dict | None:
 def search_jira_for_match(item: dict, config: dict) -> str | None:
     """Search Jira for an existing ticket matching a GitHub issue.
 
-    Three search strategies (in order of reliability):
-    1. GitHub Issue field matches the URL - most reliable
-    2. Summary matches our naming convention [repo#number]
-    3. github-sync label + issue number in summary
+    Two search strategies (in order of reliability):
+    1. Summary matches our naming convention [repo#number]
+    2. github-sync label + issue number in summary
     """
     repo_short = item["repo"].split("/")[1]
     number = item["number"]
-    github_url = item["url"]
     project = config["jira"]["project"]
-    gh_issue_field = config["jira"].get("github_issue_field", "customfield_10747")
-    # Extract field number for JQL cf[] syntax
-    field_num = gh_issue_field.replace("customfield_", "")
 
-    # Strategy 1: Search by GitHub Issue URL field (most reliable)
-    jql = f'project = {project} AND cf[{field_num}] = "{github_url}"'
-    results = jira_search(jql, ["summary", "status"], max_results=1)
-    if results:
-        return results[0]["key"]
-
-    # Strategy 2: Search by our naming convention
+    # Strategy 1: Search by our naming convention
     jql = f'project = {project} AND summary ~ "[{repo_short}#{number}]"'
     results = jira_search(jql, ["summary", "status"], max_results=1)
     if results:
@@ -583,7 +600,6 @@ def process_new_items(items: list[dict], config: dict,
                 assignee_id=assignee_id,
                 labels=["github-sync", "konveyor"],
                 components=jira_cfg.get("components"),
-                github_url=item["url"],
                 story_points=story_points,
                 priority=priority,
             )
@@ -591,6 +607,15 @@ def process_new_items(items: list[dict], config: dict,
             if result and "key" in result:
                 jira_key = result["key"]
                 created += 1
+
+                # Add GitHub issue link to the Jira ticket
+                link_title = f"GitHub: {repo_short}#{item['number']}"
+                jira_add_remote_link(jira_key, item["url"], link_title)
+
+                # Add comment on GitHub issue linking back to Jira
+                jira_url = f"{JIRA_BASE}/browse/{jira_key}"
+                gh_comment = f"Mirrored to Jira: [{jira_key}]({jira_url})"
+                github_add_comment(item["repo"], item["number"], gh_comment)
 
                 actions.append(
                     f"  {GREEN}CREATED{RESET} {jira_key} <- {repo_short}#{item['number']} ({item['suggested_jira_type']}, {eng_name})"
@@ -633,8 +658,8 @@ def process_new_items(items: list[dict], config: dict,
 
 
 # Statuses managed by downstream processes (builds, QE) — never overwrite these
-BUG_DO_NOT_TOUCH = {"POST", "MODIFIED", "ON_QA", "VERIFIED", "RELEASE PENDING", "Closed"}
-STORY_DO_NOT_TOUCH = {"DEV COMPLETE", "TESTING", "RELEASE PENDING", "Closed"}
+BUG_DO_NOT_TOUCH = {"POST", "MODIFIED", "ON_QA", "Verified", "Release Pending", "Closed"}
+STORY_DO_NOT_TOUCH = {"Dev Complete", "Testing", "Release Pending", "Closed"}
 
 
 def process_status_sync(items: list[dict], config: dict) -> list[str]:
@@ -703,26 +728,29 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
     return actions
 
 
-def process_sprint_audit(config: dict, gh_items: list[dict]) -> list[str]:
+def process_sprint_audit(config: dict, gh_items: list[dict],
+                         mappings: list[dict]) -> list[str]:
     """Audit Jira sprint issues against GitHub board data (read-only).
 
     For each issue in the active Jira sprint:
-    1. Find the linked GitHub item via customfield_10747
+    1. Find the linked GitHub item via mapping.json
     2. Compare Jira status against what the GitHub board_status maps to
     3. Report mismatches, orphans, and unlinked tickets
     """
     actions = []
     jira_cfg = config.get("jira", {})
     project = jira_cfg.get("project", "MTA")
-    gh_field = jira_cfg.get("github_issue_field", "customfield_10747")
     status_map = jira_cfg.get("status_mapping", {})
 
-    # Build lookup structure
+    # Build lookup structures
     gh_by_url: dict[str, dict] = {item["url"]: item for item in gh_items}
+    jira_key_to_gh_url: dict[str, str] = {
+        m["jira_key"]: m["github_url"] for m in mappings
+    }
 
     # Fetch current sprint issues
     jql = f"project = {project} AND sprint in openSprints()"
-    fields = ["summary", "status", "labels", "issuetype", gh_field]
+    fields = ["summary", "status", "labels", "issuetype"]
     sprint_issues = jira_search(jql, fields, max_results=200)
 
     if not sprint_issues:
@@ -744,16 +772,16 @@ def process_sprint_audit(config: dict, gh_items: list[dict]) -> list[str]:
             l.get("name", "") if isinstance(l, dict) else l
             for l in (fields_data.get("labels") or [])
         ]
-        github_url = fields_data.get(gh_field) or ""
 
-        # Find GitHub item via the custom field URL
+        # Find GitHub item via mapping
+        github_url = jira_key_to_gh_url.get(key, "")
         gh_item = gh_by_url.get(github_url) if github_url else None
 
         # Classify items with no GitHub counterpart
         if gh_item is None:
             if github_url or "github-sync" in labels:
                 orphans.append((key, summary, jira_status,
-                               f"GH link present but issue not on board: {github_url or 'label only'}"))
+                               f"Mapped but issue not on board: {github_url or 'label only'}"))
             else:
                 unlinked.append((key, summary, jira_status))
             continue
@@ -853,9 +881,10 @@ def main():
     print(f"Existing mappings: {len(mappings)}")
     print()
 
-    # Load Jira credentials
-    global _jira_creds, _sync_config
+    # Load credentials
+    global _jira_creds, _github_pat, _sync_config
     _jira_creds = load_env_vars()
+    _github_pat = os.environ.get("GITHUB_PAT", "")
     _sync_config = config
 
     # Categorize
@@ -896,7 +925,7 @@ def main():
 
     # Sprint audit (reverse check: Jira sprint -> GitHub)
     print(f"{BOLD}--- Sprint Audit (Jira -> GitHub) ---{RESET}")
-    audit_actions = process_sprint_audit(config, items)
+    audit_actions = process_sprint_audit(config, items, mappings)
     all_actions.extend(audit_actions)
     for a in audit_actions:
         print(a)

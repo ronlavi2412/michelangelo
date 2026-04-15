@@ -69,6 +69,8 @@ class JiraAPIMock:
         self.created: list[dict] = []
         self.edits: list[tuple[str, dict]] = []
         self.transitioned: list[tuple[str, str]] = []
+        self.remote_links: list[tuple[str, dict]] = []
+        self.github_comments: list[tuple[str, int, str]] = []
         self._next_id = 500
 
     def add_issue(self, key, status, assignee_id=None, issue_type="Story",
@@ -106,11 +108,22 @@ class JiraAPIMock:
         url = req.full_url
         method = req.method or ("POST" if req.data else "GET")
 
+        # GitHub API calls (comments on issues)
+        m = re.search(r"api\.github\.com/repos/([^/]+/[^/]+)/issues/(\d+)/comments", url)
+        if m and method == "POST":
+            repo, number = m.group(1), int(m.group(2))
+            data = json.loads(req.data)
+            self.github_comments.append((repo, number, data.get("body", "")))
+            return MockHTTPResponse({"id": 1, "html_url": f"https://github.com/{repo}/issues/{number}#comment"}, status=201)
+
         if "search/jql" in url:
             return self._handle_search(url)
 
         if "/transitions" in url:
             return self._handle_transitions(url, method, req)
+
+        if "/remotelink" in url:
+            return self._handle_remote_link(url, method, req)
 
         if "/issue/rank" in url:
             return MockHTTPResponse(None)
@@ -143,6 +156,14 @@ class JiraAPIMock:
             self.transitioned.append((key, data["transition"]["id"]))
             return MockHTTPResponse(None)
         return MockHTTPResponse({"transitions": self.transitions.get(key, [])})
+
+    def _handle_remote_link(self, url, method, req):
+        key = re.search(r"/issue/([A-Z]+-\d+)/remotelink", url).group(1)
+        if method == "POST":
+            data = json.loads(req.data)
+            self.remote_links.append((key, data.get("object", {})))
+            return MockHTTPResponse({"id": 1}, status=201)
+        return MockHTTPResponse([])
 
     def _handle_create(self, req):
         data = json.loads(req.data)
@@ -178,7 +199,7 @@ def write_config(tmp_path):
         "jira": {
             "base_url": "https://test.atlassian.net",
             "project": "MTA",
-            "github_issue_field": "customfield_10747",
+            "github_issue_field": None,
             "sprint_field": "customfield_10020",
             "sprint_name": "Test Sprint",
             "sprint_id": 12345,
@@ -200,17 +221,17 @@ def write_config(tmp_path):
             "components": ["UI"],
             "status_mapping": {
                 "Bug": {
-                    "\U0001f4cb Backlog": "NEW",
-                    "\U0001f516 Ready": "NEW",
+                    "\U0001f4cb Backlog": "New",
+                    "\U0001f516 Ready": "New",
                     "\U0001f3d7 In progress": "ASSIGNED",
                     "\u2705 Done": "POST",
                     "pr_merged": "POST",
                 },
                 "Story": {
-                    "\U0001f4cb Backlog": "NEW",
-                    "\U0001f516 Ready": "TO DO",
-                    "\U0001f3d7 In progress": "IN PROGRESS",
-                    "\u2705 Done": "DEV COMPLETE",
+                    "\U0001f4cb Backlog": "New",
+                    "\U0001f516 Ready": "To Do",
+                    "\U0001f3d7 In progress": "In Progress",
+                    "\u2705 Done": "Dev Complete",
                 },
             },
         },
@@ -267,6 +288,7 @@ def github_item(number, repo="konveyor/tackle2-hub", assignee="alice-dev", **kw)
         "size": kw.get("size"),
         "priority": kw.get("priority"),
         "labels": kw.get("labels", []),
+        "body": kw.get("body", ""),
         "linked_jira_keys": kw.get("linked_jira_keys", []),
         "linked_issues": kw.get("linked_issues", []),
         "has_merged_pr": kw.get("has_merged_pr", False),

@@ -159,6 +159,7 @@ query($org: String!, $projectNumber: Int!, $cursor: String) {
               repository { nameWithOwner }
               assignees(first: 10) { nodes { login } }
               labels(first: 20) { nodes { name } }
+              comments(last: 10) { nodes { body } }
               closedByPullRequestsReferences(first: 5) {
                 nodes { number state url merged }
               }
@@ -287,6 +288,13 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
             assignees = [a["login"] for a in content.get("assignees", {}).get("nodes", []) if a]
             labels = [l["name"] for l in content.get("labels", {}).get("nodes", []) if l]
             body = content.get("body", "") or ""
+            comments = [c.get("body", "") for c in content.get("comments", {}).get("nodes", []) if c]
+
+            # Extract Jira keys from body and comments
+            jira_keys = extract_jira_keys(body)
+            for comment in comments:
+                jira_keys.extend(extract_jira_keys(comment))
+            jira_keys = sorted(set(jira_keys))
 
             all_items.append({
                 "github_node_id": node.get("id", ""),
@@ -303,7 +311,7 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
                 "priority": priority,
                 "labels": labels,
                 "body": body,
-                "linked_jira_keys": extract_jira_keys(body),
+                "linked_jira_keys": jira_keys,
                 "linked_issues": linked_issues,
                 "has_merged_pr": has_merged_pr,
                 "suggested_jira_type": infer_issue_type(labels),

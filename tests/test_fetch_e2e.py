@@ -64,6 +64,7 @@ def _gql_item(
     priority=None,
     labels=None,
     body="",
+    comments=None,
     is_pr=False,
     closing_issues=None,
     merged_prs=None,
@@ -77,6 +78,7 @@ def _gql_item(
         "repository": {"nameWithOwner": repo},
         "assignees": {"nodes": [{"login": assignee}]},
         "labels": {"nodes": [{"name": l} for l in (labels or [])]},
+        "comments": {"nodes": [{"body": c} for c in (comments or [])]},
     }
     if is_pr:
         content["closingIssuesReferences"] = {
@@ -89,11 +91,14 @@ def _gql_item(
     fv_nodes = []
     if status:
         fv_nodes.append({"name": status, "field": {"name": "Status"}})
-    if size:
-        fv_nodes.append({"name": size, "field": {"name": "Size"}})
-    if priority:
-        fv_nodes.append({"name": priority, "field": {"name": "Priority"}})
-    return {"id": f"node-{number}", "content": content, "fieldValues": {"nodes": fv_nodes}}
+    item = {
+        "id": f"node-{number}",
+        "content": content,
+        "fieldValues": {"nodes": fv_nodes},
+        "sizeField": {"name": size} if size else None,
+        "priorityField": {"name": priority} if priority else None,
+    }
+    return item
 
 
 def _rest_search(items):
@@ -211,6 +216,28 @@ class TestFetchGraphQL:
         keys = _read_output(tmp_path)["items"][0]["linked_jira_keys"]
         assert "MTA-123" in keys
         assert "MTV-456" in keys
+
+    def test_jira_keys_extracted_from_comments(self, fetch_mod, tmp_path):
+        """Jira keys in issue comments are also extracted."""
+        write_config(tmp_path)
+        nodes = [_gql_item(1, body="No keys here",
+                           comments=["Mirrored to Jira: MTA-6833"])]
+        with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
+            fetch_mod.main()
+
+        keys = _read_output(tmp_path)["items"][0]["linked_jira_keys"]
+        assert "MTA-6833" in keys
+
+    def test_jira_keys_merged_from_body_and_comments(self, fetch_mod, tmp_path):
+        """Jira keys from body and comments are merged and deduplicated."""
+        write_config(tmp_path)
+        nodes = [_gql_item(1, body="See MTA-100",
+                           comments=["Also MTA-200", "Duplicate MTA-100"])]
+        with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
+            fetch_mod.main()
+
+        keys = _read_output(tmp_path)["items"][0]["linked_jira_keys"]
+        assert keys == ["MTA-100", "MTA-200"]
 
     def test_issue_type_inferred(self, fetch_mod, tmp_path):
         """Issue type is inferred from labels: bug labels -> Bug, else -> Story."""
