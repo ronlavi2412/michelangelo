@@ -172,6 +172,13 @@ class JiraAPIMock:
         self.created.append(data)
         key = f"MTA-{self._next_id}"
         self._next_id += 1
+        # Store created issue so verification GET can find it
+        fields = data.get("fields", {})
+        self.issues[key] = {
+            "key": key,
+            "id": str(self._next_id),
+            "fields": fields,
+        }
         return MockHTTPResponse({"key": key, "id": str(self._next_id)})
 
     def _handle_issue(self, key, method, req):

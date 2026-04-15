@@ -497,6 +497,26 @@ class TestNewItems:
 
         assert "fixVersions" not in jira.created[0]["fields"]
 
+    def test_verification_runs_after_creation(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Created tickets are verified by re-fetching and checking fields."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, title="Verified issue", priority="\U0001f30b Urgent",
+                        size="\U0001f402 Medium", milestone="v0.10.0"),
+        ])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        output = capsys.readouterr().out
+        assert "VERIFY" in output
+        assert "all fields confirmed" in output
+
     def test_declined_items_not_created(self, sync_mod, tmp_path, monkeypatch):
         """Items declined by the user are not created."""
         write_config(tmp_path)

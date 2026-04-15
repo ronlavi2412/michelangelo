@@ -239,6 +239,58 @@ def github_add_comment(repo: str, issue_number: int, body: str) -> bool:
         return False
 
 
+# --- Verification ---
+
+
+def verify_created_issue(key: str, expected: dict) -> list[str]:
+    """Re-fetch a Jira issue and verify fields match what was requested.
+
+    Returns a list of mismatch descriptions (empty = all good).
+    """
+    fields_to_fetch = ["summary", "issuetype", "assignee", "priority",
+                       "labels", "components", "fixVersions",
+                       _sync_config.get("jira", {}).get("story_points_field", "customfield_10028")]
+    issue = jira_get_issue(key, fields_to_fetch)
+    if not issue:
+        return [f"could not fetch {key} for verification"]
+
+    f = issue.get("fields", {})
+    mismatches = []
+
+    if expected.get("assignee_id"):
+        actual = (f.get("assignee") or {}).get("accountId")
+        if actual != expected["assignee_id"]:
+            mismatches.append(f"assignee: expected {expected['assignee_id']}, got {actual}")
+
+    if expected.get("priority"):
+        actual = (f.get("priority") or {}).get("name")
+        if actual != expected["priority"]:
+            mismatches.append(f"priority: expected {expected['priority']}, got {actual}")
+
+    sp_field = _sync_config.get("jira", {}).get("story_points_field", "customfield_10028")
+    if expected.get("story_points") is not None:
+        actual = f.get(sp_field)
+        if actual != expected["story_points"]:
+            mismatches.append(f"story_points: expected {expected['story_points']}, got {actual}")
+
+    if expected.get("fix_version"):
+        actual_versions = [v.get("name") for v in (f.get("fixVersions") or [])]
+        if expected["fix_version"] not in actual_versions:
+            mismatches.append(f"fixVersion: expected {expected['fix_version']}, got {actual_versions}")
+
+    expected_labels = set(expected.get("labels") or [])
+    actual_labels = set(f.get("labels") or [])
+    if expected_labels and not expected_labels.issubset(actual_labels):
+        mismatches.append(f"labels: expected {expected_labels}, got {actual_labels}")
+
+    expected_components = set(expected.get("components") or [])
+    actual_components = {c.get("name") for c in (f.get("components") or [])}
+    if expected_components and not expected_components.issubset(actual_components):
+        mismatches.append(f"components: expected {expected_components}, got {actual_components}")
+
+    return mismatches
+
+
 # --- Data Loading ---
 
 
@@ -651,6 +703,22 @@ def process_new_items(items: list[dict], config: dict,
                 actions.append(
                     f"  {GREEN}CREATED{RESET} {jira_key} <- {repo_short}#{item['number']} ({item['suggested_jira_type']}, {eng_name})"
                 )
+
+                # Verify the created ticket
+                expected = {
+                    "assignee_id": assignee_id,
+                    "priority": priority,
+                    "story_points": story_points,
+                    "fix_version": fix_version,
+                    "labels": ["github-sync", "konveyor"],
+                    "components": jira_cfg.get("components"),
+                }
+                mismatches = verify_created_issue(jira_key, expected)
+                if mismatches:
+                    for m in mismatches:
+                        actions.append(f"  {YELLOW}VERIFY{RESET} {jira_key}: {m}")
+                else:
+                    actions.append(f"  {GREEN}VERIFY{RESET} {jira_key}: all fields confirmed")
 
                 # Add to mapping
                 mappings.append({
