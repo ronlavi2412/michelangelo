@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 data/sync/github-project-issues.json
 data/sync/mapping.json
+data/sync/preview-*.md
 
 # Python packaging
 .venv/

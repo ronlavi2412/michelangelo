@@ -408,6 +408,39 @@ def process_linked_items(items: list[dict], config: dict,
     return actions
 
 
+def _write_preview_md(rows: list[dict], total: int) -> None:
+    """Write the sync preview table to a timestamped markdown file."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M")
+    preview_path = SYNC_DIR / f"preview-{now}.md"
+
+    header = (
+        "| # | Issue | Title | GH Engineer | GH Board | GH Labels "
+        "| Jira Type | Jira Status | Jira Assignee | Jira Priority | Jira Size "
+        "| Jira Labels | Jira Components |\n"
+    )
+    separator = (
+        "|---|-------|-------|-------------|----------|-----------|"
+        "-----------|-------------|---------------|---------------|-----------|"
+        "-------------|------------------|\n"
+    )
+
+    lines = [
+        f"# Sync Preview — {now} UTC\n\n",
+        f"New items (no Jira ticket): {total}\n\n",
+        header,
+        separator,
+    ]
+    for r in rows:
+        lines.append(
+            f"| {r['i']} | {r['issue']} | {r['title']} | {r['eng']} | {r['board']} "
+            f"| {r['gh_labels']} | {r['jira_type']} | {r['jira_status']} | {r['jira_assignee']} "
+            f"| {r['jira_priority']} | {r['jira_size']} | {r['jira_labels']} | {r['jira_components']} |\n"
+        )
+
+    preview_path.write_text("".join(lines))
+    print(f"  Preview saved to {preview_path}")
+
+
 def process_new_items(items: list[dict], config: dict,
                       mappings: list[dict], dry_run: bool,
                       approve: str | None = None) -> tuple[list[str], int, int]:
@@ -421,13 +454,24 @@ def process_new_items(items: list[dict], config: dict,
 
     # Display proposals
     status_map = jira_cfg.get("status_mapping", {})
+    components = jira_cfg.get("components", [])
+    components_str = ", ".join(components) if components else "none"
+
+    # Build rows for both terminal display and markdown file
+    rows = []
+
     print(f"\n{BOLD}=== GITHUB ISSUES WITHOUT JIRA TRACKER ==={RESET}\n")
     for i, item in enumerate(items, 1):
         repo_short = item["repo"].split("/")[1]
         eng_login = item["assignees"][0] if item["assignees"] else "?"
         eng_name = engineers.get(eng_login, {}).get("name", eng_login)
-        labels = [l for l in item.get("labels", []) if "kind" in l or "bug" in l or "priority" in l]
-        label_str = ", ".join(labels[:3]) if labels else "no labels"
+
+        # GitHub labels (all, unfiltered)
+        gh_labels = item.get("labels", [])
+        gh_label_str = ", ".join(gh_labels) if gh_labels else "none"
+
+        # Jira labels (what actually gets set on the ticket)
+        jira_label_str = "github-sync, konveyor"
 
         # Resolve the Jira status the new ticket will get
         jira_type = item["suggested_jira_type"]
@@ -449,9 +493,23 @@ def process_new_items(items: list[dict], config: dict,
 
         print(f"  {BOLD}{i}.{RESET} [{repo_short}#{item['number']}] {item['title'][:65]}")
         print(f"     {item['url']}")
-        print(f"     Engineer: {eng_name} ({eng_login}) | Board: {board_status or 'n/a'} | Type: {jira_type}")
-        print(f"     Jira status: {target_jira_status} | Size: {size_str} | Priority: {priority_str} | Labels: {label_str}")
+        print(f"     GH:   Engineer: {eng_name} ({eng_login}) | Board: {board_status or 'n/a'} | Labels: {gh_label_str}")
+        print(f"     Jira: {jira_type} | Status: {target_jira_status} | Assignee: {eng_name} | Priority: {priority_str} | Size: {size_str}")
+        print(f"           Labels: {jira_label_str} | Components: {components_str}")
         print()
+
+        rows.append({
+            "i": i, "issue": f"[{repo_short}#{item['number']}]({item['url']})",
+            "title": item["title"],
+            "eng": f"{eng_name} ({eng_login})", "board": board_status or "n/a",
+            "gh_labels": gh_label_str, "jira_type": jira_type,
+            "jira_status": target_jira_status, "jira_assignee": eng_name,
+            "jira_priority": priority_str, "jira_size": size_str,
+            "jira_labels": jira_label_str, "jira_components": components_str,
+        })
+
+    # Write markdown preview file
+    _write_preview_md(rows, len(items))
 
     if dry_run:
         rank_msg = " and rank to top of backlog" if jira_cfg.get("board_id") else ""
@@ -501,12 +559,15 @@ def process_new_items(items: list[dict], config: dict,
         if len(summary) > 255:
             summary = summary[:252] + "..."
 
+        gh_body = (item.get("body") or "").strip()
         description = (
-            f"Synced from GitHub\n\n"
+            f"{gh_body}\n\n---\n\n"
             f"Source: {item['url']}\n"
-            f"Assignee: {eng_login}\n"
-            f"Board Status: {item.get('board_status', 'n/a')}\n\n"
-            f"This ticket was created by EM Intelligence Hub GitHub-Jira Sync.\n"
+            f"This ticket was created by GitHub-Jira Sync. "
+            f"Status syncs one-way from GitHub to Jira."
+        ) if gh_body else (
+            f"Source: {item['url']}\n"
+            f"This ticket was created by GitHub-Jira Sync. "
             f"Status syncs one-way from GitHub to Jira."
         )
 

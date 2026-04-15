@@ -141,6 +141,14 @@ query($org: String!, $projectNumber: Int!, $cursor: String) {
         pageInfo { hasNextPage endCursor }
         nodes {
           id
+          priorityField: fieldValueByName(name: "Priority") {
+            ... on ProjectV2ItemFieldSingleSelectValue { name }
+          }
+          sizeField: fieldValueByName(name: "Size") {
+            ... on ProjectV2ItemFieldSingleSelectValue { name }
+            ... on ProjectV2ItemFieldNumberValue { number }
+            ... on ProjectV2ItemFieldTextValue { text }
+          }
           content {
             ... on Issue {
               number
@@ -236,8 +244,6 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
             # Extract field values (Status, Sprint)
             board_status = None
             sprint = None
-            size = None
-            priority = None
             for fv in node.get("fieldValues", {}).get("nodes", []):
                 if fv is None:
                     continue
@@ -247,10 +253,19 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
                     board_status = fv.get("name")
                 elif field_name == "Sprint":
                     sprint = fv.get("title")
-                elif field_name == "Size":
-                    size = fv.get("name")
-                elif field_name == "Priority":
-                    priority = fv.get("name")
+
+            # Extract Size and Priority via fieldValueByName
+            size = None
+            size_fv = node.get("sizeField")
+            if size_fv:
+                size = size_fv.get("name") or size_fv.get("text")
+                if size is None and "number" in size_fv:
+                    size = str(size_fv["number"])
+
+            priority = None
+            priority_fv = node.get("priorityField")
+            if priority_fv:
+                priority = priority_fv.get("name")
 
             # Determine type
             is_pr = "closingIssuesReferences" in content
@@ -287,6 +302,7 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
                 "size": size,
                 "priority": priority,
                 "labels": labels,
+                "body": body,
                 "linked_jira_keys": extract_jira_keys(body),
                 "linked_issues": linked_issues,
                 "has_merged_pr": has_merged_pr,
@@ -357,6 +373,7 @@ def search_issues_rest(pat: str, assignee: str, org: str, target_repos: list[str
                 "size": None,  # Not available via REST search
                 "priority": None,  # Not available via REST search
                 "labels": labels,
+                "body": body,
                 "linked_jira_keys": extract_jira_keys(body),
                 "linked_issues": [],
                 "suggested_jira_type": infer_issue_type(labels),
