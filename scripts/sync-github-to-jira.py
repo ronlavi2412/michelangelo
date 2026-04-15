@@ -609,6 +609,21 @@ def process_new_items(items: list[dict], config: dict,
                     "engineer": eng_login,
                     "sync_source": "auto",
                 })
+
+                # Transition to target status if it's not the default
+                if target_jira_status != "NEW":
+                    transitions = jira_get_transitions(jira_key)
+                    matching = [t for t in transitions if t["to"]["name"] == target_jira_status]
+                    if matching:
+                        ok = jira_transition(jira_key, matching[0]["id"])
+                        if ok:
+                            actions.append(
+                                f"  {GREEN}STATUS{RESET} {jira_key}: NEW -> {target_jira_status}"
+                            )
+                    else:
+                        actions.append(
+                            f"  {YELLOW}SKIP{RESET} {jira_key}: no transition from 'NEW' to '{target_jira_status}'"
+                        )
             else:
                 actions.append(f"  {RED}FAILED{RESET} {repo_short}#{item['number']}: unexpected response")
         except RuntimeError as e:
