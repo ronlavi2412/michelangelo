@@ -62,6 +62,7 @@ def _gql_item(
     status="\U0001f3d7 In progress",
     size=None,
     priority=None,
+    milestone=None,
     labels=None,
     body="",
     comments=None,
@@ -79,6 +80,7 @@ def _gql_item(
         "assignees": {"nodes": [{"login": assignee}]},
         "labels": {"nodes": [{"name": l} for l in (labels or [])]},
         "comments": {"nodes": [{"body": c} for c in (comments or [])]},
+        "milestone": {"title": milestone} if milestone else None,
     }
     if is_pr:
         content["closingIssuesReferences"] = {
@@ -105,8 +107,9 @@ def _rest_search(items):
     return {"total_count": len(items), "incomplete_results": False, "items": items}
 
 
-def _rest_item(number, repo="konveyor/tackle2-hub", assignee="alice-dev"):
-    return {
+def _rest_item(number, repo="konveyor/tackle2-hub", assignee="alice-dev",
+               milestone=None):
+    item = {
         "node_id": f"node-{number}",
         "number": number,
         "title": f"Test item {number}",
@@ -116,7 +119,9 @@ def _rest_item(number, repo="konveyor/tackle2-hub", assignee="alice-dev"):
         "repository_url": f"https://api.github.com/repos/{repo}",
         "assignees": [{"login": assignee}],
         "labels": [],
+        "milestone": {"title": milestone} if milestone else None,
     }
+    return item
 
 
 def _mock_gh(graphql_resp, rest_resp=None):
@@ -315,6 +320,22 @@ class TestFetchGraphQL:
         with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
             fetch_mod.main()
         assert _read_output(tmp_path)["items"][0]["priority"] is None
+
+    def test_milestone_extracted(self, fetch_mod, tmp_path):
+        """Milestone title from GitHub Issue is extracted."""
+        write_config(tmp_path)
+        nodes = [_gql_item(1, milestone="v0.10.0")]
+        with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
+            fetch_mod.main()
+        assert _read_output(tmp_path)["items"][0]["milestone"] == "v0.10.0"
+
+    def test_milestone_none_when_absent(self, fetch_mod, tmp_path):
+        """Items without a milestone have milestone=None."""
+        write_config(tmp_path)
+        nodes = [_gql_item(1)]
+        with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
+            fetch_mod.main()
+        assert _read_output(tmp_path)["items"][0]["milestone"] is None
 
     def test_merged_pr_detected(self, fetch_mod, tmp_path):
         """Issues closed by a merged PR have has_merged_pr=True."""

@@ -18,7 +18,7 @@ Two Python scripts run sequentially:
 
 When a new Jira ticket is created from a GitHub issue:
 
-1. Jira ticket created with: summary, description (includes GH body + source URL), assignee, priority, story points, labels (`github-sync`, `konveyor`), components (`UI`)
+1. Jira ticket created with: summary, description (includes GH body + source URL), assignee, priority, story points, fixVersion, labels (`github-sync`, `konveyor`), components (`UI`)
 2. Remote link added to the Jira ticket pointing to the GitHub issue
 3. Comment posted on the GitHub issue: `Mirrored to Jira: [MTA-XXXX](url)`
 4. Ticket transitioned from New to the target status (mapped from GH board status)

@@ -35,6 +35,9 @@
       "🏕 Medium": "Normal",
       "🏝 Low": "Minor"
     },
+    "milestone_to_fix_version": {
+      "v0.10.0": "MTA 8.2.0"
+    },
     "components": ["UI"],
     "status_mapping": {
       "Bug": {

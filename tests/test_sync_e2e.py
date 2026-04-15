@@ -198,6 +198,42 @@ class TestLinkedItems:
 
         assert len(jira.edits) == 0
 
+    def test_fix_version_set_on_linked_item(self, sync_mod, tmp_path):
+        """A linked item with a milestone gets fixVersion set on the Jira ticket."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, linked_jira_keys=["MTA-100"], milestone="v0.10.0"),
+        ])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW", assignee_id=None)
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        fv_edits = [(k, f) for k, f in jira.edits if "fixVersions" in f]
+        assert len(fv_edits) == 1
+        assert fv_edits[0][1]["fixVersions"] == [{"name": "MTA 8.2.0"}]
+
+    def test_fix_version_not_overwritten(self, sync_mod, tmp_path):
+        """fixVersions are not overwritten if already set on the Jira ticket."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, linked_jira_keys=["MTA-100"], milestone="v0.10.0"),
+        ])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-scott",
+                       fix_versions=["MTA 7.0.0"])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        fv_edits = [(k, f) for k, f in jira.edits if "fixVersions" in f]
+        assert len(fv_edits) == 0
+
 
 # ---------------------------------------------------------------------------
 # Status sync
@@ -412,6 +448,54 @@ class TestNewItems:
             sync_mod.main()
 
         assert "customfield_10028" not in jira.created[0]["fields"]
+
+    def test_fix_version_set_on_creation(self, sync_mod, tmp_path, monkeypatch):
+        """New items with a mapped milestone get fixVersions set."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, title="Versioned issue", milestone="v0.10.0"),
+        ])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        fields = jira.created[0]["fields"]
+        assert fields["fixVersions"] == [{"name": "MTA 8.2.0"}]
+
+    def test_no_fix_version_when_milestone_absent(self, sync_mod, tmp_path, monkeypatch):
+        """Items without a milestone do not get fixVersions set."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(1)])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert "fixVersions" not in jira.created[0]["fields"]
+
+    def test_no_fix_version_when_unmapped_milestone(self, sync_mod, tmp_path, monkeypatch):
+        """Items with an unrecognized milestone do not get fixVersions set."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, milestone="v99.99.99"),
+        ])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert "fixVersions" not in jira.created[0]["fields"]
 
     def test_declined_items_not_created(self, sync_mod, tmp_path, monkeypatch):
         """Items declined by the user are not created."""

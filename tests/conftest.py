@@ -74,7 +74,8 @@ class JiraAPIMock:
         self._next_id = 500
 
     def add_issue(self, key, status, assignee_id=None, issue_type="Story",
-                  github_url=None, labels=None, priority=None):
+                  github_url=None, labels=None, priority=None,
+                  fix_versions=None):
         self.issues[key] = {
             "key": key,
             "id": str(abs(hash(key))),
@@ -88,6 +89,7 @@ class JiraAPIMock:
                 "customfield_10028": None,
                 "customfield_10747": github_url,
                 "labels": [{"name": l} for l in (labels or [])],
+                "fixVersions": [{"name": v} for v in (fix_versions or [])],
             },
         }
 
@@ -218,6 +220,9 @@ def write_config(tmp_path):
                 "\U0001f3d5 Medium": "Normal",
                 "\U0001f3dd Low": "Minor",
             },
+            "milestone_to_fix_version": {
+                "v0.10.0": "MTA 8.2.0",
+            },
             "components": ["UI"],
             "status_mapping": {
                 "Bug": {
@@ -287,6 +292,7 @@ def github_item(number, repo="konveyor/tackle2-hub", assignee="alice-dev", **kw)
         "sprint": kw.get("sprint"),
         "size": kw.get("size"),
         "priority": kw.get("priority"),
+        "milestone": kw.get("milestone"),
         "labels": kw.get("labels", []),
         "body": kw.get("body", ""),
         "linked_jira_keys": kw.get("linked_jira_keys", []),

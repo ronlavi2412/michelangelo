@@ -138,7 +138,8 @@ def jira_create_issue(project: str, issue_type: str, summary: str,
                       labels: list[str] | None = None,
                       components: list[str] | None = None,
                       story_points: int | None = None,
-                      priority: str | None = None) -> dict | None:
+                      priority: str | None = None,
+                      fix_version: str | None = None) -> dict | None:
     """Create a new Jira issue."""
     fields = {
         "project": {"key": project},
@@ -166,6 +167,8 @@ def jira_create_issue(project: str, issue_type: str, summary: str,
         fields[sp_field] = story_points
     if priority:
         fields["priority"] = {"name": priority}
+    if fix_version:
+        fields["fixVersions"] = [{"name": fix_version}]
 
     return jira_request("issue", method="POST", data={"fields": fields})
 
@@ -269,6 +272,14 @@ def resolve_priority(item: dict, config: dict) -> str | None:
     return config.get("jira", {}).get("priority_mapping", {}).get(priority)
 
 
+def resolve_fix_version(item: dict, config: dict) -> str | None:
+    """Map GitHub milestone title to Jira fixVersion name via config."""
+    milestone = item.get("milestone")
+    if not milestone:
+        return None
+    return config.get("jira", {}).get("milestone_to_fix_version", {}).get(milestone)
+
+
 def find_mapping(mappings: list[dict], github_url: str) -> dict | None:
     """Find existing mapping by GitHub URL."""
     for m in mappings:
@@ -351,7 +362,7 @@ def process_linked_items(items: list[dict], config: dict,
     for item in items:
         for jira_key in item["linked_jira_keys"]:
             # Get current issue state
-            issue = jira_get_issue(jira_key, ["summary", "status", "assignee", "customfield_10020", sp_field, "priority"])
+            issue = jira_get_issue(jira_key, ["summary", "status", "assignee", "customfield_10020", sp_field, "priority", "fixVersions"])
             if not issue:
                 actions.append(f"  {YELLOW}SKIP{RESET} {jira_key} (not found in Jira)")
                 continue
@@ -399,6 +410,17 @@ def process_linked_items(items: list[dict], config: dict,
                 else:
                     changes.append(f"would set priority to {jira_priority}")
 
+            # Set fixVersion if milestone is available and Jira field is empty
+            fix_version = resolve_fix_version(item, config)
+            current_fix_versions = issue_fields.get("fixVersions") or []
+            if fix_version and not current_fix_versions:
+                if not dry_run:
+                    ok = jira_edit_issue(jira_key, {"fixVersions": [{"name": fix_version}]})
+                    if ok:
+                        changes.append(f"fixVersion set to {fix_version}")
+                else:
+                    changes.append(f"would set fixVersion to {fix_version}")
+
             # Add to mapping
             existing = find_mapping(mappings, item["url"])
             if not existing:
@@ -433,12 +455,12 @@ def _write_preview_md(rows: list[dict], total: int) -> None:
     header = (
         "| # | Issue | Title | GH Engineer | GH Board | GH Labels "
         "| Jira Type | Jira Status | Jira Assignee | Jira Priority | Jira Size "
-        "| Jira Labels | Jira Components |\n"
+        "| Jira Labels | Jira Components | Jira fixVersion |\n"
     )
     separator = (
         "|---|-------|-------|-------------|----------|-----------|"
         "-----------|-------------|---------------|---------------|-----------|"
-        "-------------|------------------|\n"
+        "-------------|------------------|------------------|\n"
     )
 
     lines = [
@@ -451,7 +473,7 @@ def _write_preview_md(rows: list[dict], total: int) -> None:
         lines.append(
             f"| {r['i']} | {r['issue']} | {r['title']} | {r['eng']} | {r['board']} "
             f"| {r['gh_labels']} | {r['jira_type']} | {r['jira_status']} | {r['jira_assignee']} "
-            f"| {r['jira_priority']} | {r['jira_size']} | {r['jira_labels']} | {r['jira_components']} |\n"
+            f"| {r['jira_priority']} | {r['jira_size']} | {r['jira_labels']} | {r['jira_components']} | {r['jira_fix_version']} |\n"
         )
 
     preview_path.write_text("".join(lines))
@@ -508,11 +530,17 @@ def process_new_items(items: list[dict], config: dict,
         jira_priority = priority_mapping.get(gh_priority)
         priority_str = f"{gh_priority} -> {jira_priority}" if gh_priority and jira_priority else (gh_priority or "n/a")
 
+        # Resolve fixVersion from milestone
+        gh_milestone = item.get("milestone", "")
+        milestone_mapping = jira_cfg.get("milestone_to_fix_version", {})
+        jira_fix_version = milestone_mapping.get(gh_milestone)
+        milestone_str = f"{gh_milestone} -> {jira_fix_version}" if gh_milestone and jira_fix_version else (gh_milestone or "n/a")
+
         print(f"  {BOLD}{i}.{RESET} [{repo_short}#{item['number']}] {item['title'][:65]}")
         print(f"     {item['url']}")
         print(f"     GH:   Engineer: {eng_name} ({eng_login}) | Board: {board_status or 'n/a'} | Labels: {gh_label_str}")
         print(f"     Jira: {jira_type} | Status: {target_jira_status} | Assignee: {eng_name} | Priority: {priority_str} | Size: {size_str}")
-        print(f"           Labels: {jira_label_str} | Components: {components_str}")
+        print(f"           Labels: {jira_label_str} | Components: {components_str} | fixVersion: {milestone_str}")
         print()
 
         rows.append({
@@ -523,6 +551,7 @@ def process_new_items(items: list[dict], config: dict,
             "jira_status": target_jira_status, "jira_assignee": eng_name,
             "jira_priority": priority_str, "jira_size": size_str,
             "jira_labels": jira_label_str, "jira_components": components_str,
+            "jira_fix_version": milestone_str,
         })
 
     # Write markdown preview file
@@ -590,6 +619,7 @@ def process_new_items(items: list[dict], config: dict,
 
         story_points = resolve_story_points(item, config)
         priority = resolve_priority(item, config)
+        fix_version = resolve_fix_version(item, config)
 
         try:
             result = jira_create_issue(
@@ -602,6 +632,7 @@ def process_new_items(items: list[dict], config: dict,
                 components=jira_cfg.get("components"),
                 story_points=story_points,
                 priority=priority,
+                fix_version=fix_version,
             )
 
             if result and "key" in result:

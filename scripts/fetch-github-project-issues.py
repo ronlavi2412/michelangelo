@@ -159,6 +159,7 @@ query($org: String!, $projectNumber: Int!, $cursor: String) {
               repository { nameWithOwner }
               assignees(first: 10) { nodes { login } }
               labels(first: 20) { nodes { name } }
+              milestone { title }
               comments(last: 10) { nodes { body } }
               closedByPullRequestsReferences(first: 5) {
                 nodes { number state url merged }
@@ -272,6 +273,13 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
             is_pr = "closingIssuesReferences" in content
             content_type = "PullRequest" if is_pr else "Issue"
 
+            # Extract milestone (standard Issue field, not available on PRs)
+            milestone = None
+            if not is_pr:
+                ms = content.get("milestone")
+                if ms:
+                    milestone = ms.get("title")
+
             # For PRs, check if linked to an issue (skip if so)
             linked_issues = []
             if is_pr:
@@ -309,6 +317,7 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
                 "sprint": sprint,
                 "size": size,
                 "priority": priority,
+                "milestone": milestone,
                 "labels": labels,
                 "body": body,
                 "linked_jira_keys": jira_keys,
@@ -380,6 +389,7 @@ def search_issues_rest(pat: str, assignee: str, org: str, target_repos: list[str
                 "sprint": None,  # Not available via REST search
                 "size": None,  # Not available via REST search
                 "priority": None,  # Not available via REST search
+                "milestone": (item.get("milestone") or {}).get("title"),
                 "labels": labels,
                 "body": body,
                 "linked_jira_keys": extract_jira_keys(body),
