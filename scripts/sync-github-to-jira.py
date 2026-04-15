@@ -137,7 +137,8 @@ def jira_create_issue(project: str, issue_type: str, summary: str,
                       labels: list[str] | None = None,
                       components: list[str] | None = None,
                       sprint_id: int | None = None,
-                      github_url: str | None = None) -> dict | None:
+                      github_url: str | None = None,
+                      story_points: int | None = None) -> dict | None:
     """Create a new Jira issue."""
     fields = {
         "project": {"key": project},
@@ -166,6 +167,9 @@ def jira_create_issue(project: str, issue_type: str, summary: str,
         # Store GitHub URL in the configured field (default: customfield_10747)
         gh_field = _sync_config.get("jira", {}).get("github_issue_field", "customfield_10747")
         fields[gh_field] = github_url
+    if story_points is not None:
+        sp_field = _sync_config.get("jira", {}).get("story_points_field", "customfield_10028")
+        fields[sp_field] = story_points
 
     return jira_request("issue", method="POST", data={"fields": fields})
 
@@ -216,6 +220,14 @@ def save_json(path: Path, data: dict):
 
 
 # --- Sync Logic ---
+
+
+def resolve_story_points(item: dict, config: dict) -> int | None:
+    """Map GitHub board Size field to Jira story points via config."""
+    size = item.get("size")
+    if not size:
+        return None
+    return config.get("jira", {}).get("size_to_points_mapping", {}).get(size)
 
 
 def find_mapping(mappings: list[dict], github_url: str) -> dict | None:
@@ -305,11 +317,13 @@ def process_linked_items(items: list[dict], config: dict,
     """Process items with Jira links in GH description - assign engineer + sprint."""
     actions = []
     engineers = config.get("engineers", {})
+    jira_cfg = config.get("jira", {})
+    sp_field = jira_cfg.get("story_points_field", "customfield_10028")
 
     for item in items:
         for jira_key in item["linked_jira_keys"]:
             # Get current issue state
-            issue = jira_get_issue(jira_key, ["summary", "status", "assignee", "customfield_10020"])
+            issue = jira_get_issue(jira_key, ["summary", "status", "assignee", "customfield_10020", sp_field])
             if not issue:
                 actions.append(f"  {YELLOW}SKIP{RESET} {jira_key} (not found in Jira)")
                 continue
@@ -334,6 +348,17 @@ def process_linked_items(items: list[dict], config: dict,
                         changes.append(f"assigned to {engineer_name}")
                 else:
                     changes.append(f"would assign to {engineer_name}")
+
+            # Set story points if size is available and Jira field is empty
+            story_points = resolve_story_points(item, config)
+            current_points = issue_fields.get(sp_field)
+            if story_points is not None and not current_points:
+                if not dry_run:
+                    ok = jira_edit_issue(jira_key, {sp_field: story_points})
+                    if ok:
+                        changes.append(f"story points set to {story_points}")
+                else:
+                    changes.append(f"would set story points to {story_points}")
 
             # Add to mapping
             existing = find_mapping(mappings, item["url"])
@@ -388,10 +413,16 @@ def process_new_items(items: list[dict], config: dict,
         type_map = status_map.get(jira_type, {})
         target_jira_status = type_map.get(board_status) or "NEW"
 
+        # Resolve story points from size
+        size = item.get("size", "")
+        size_mapping = jira_cfg.get("size_to_points_mapping", {})
+        points = size_mapping.get(size)
+        size_str = f"{size} ({points} pts)" if size and points else (size or "n/a")
+
         print(f"  {BOLD}{i}.{RESET} [{repo_short}#{item['number']}] {item['title'][:65]}")
         print(f"     {item['url']}")
         print(f"     Engineer: {eng_name} ({eng_login}) | Board: {board_status or 'n/a'} | Type: {jira_type}")
-        print(f"     Jira status: {target_jira_status} | Labels: {label_str}")
+        print(f"     Jira status: {target_jira_status} | Size: {size_str} | Labels: {label_str}")
         print()
 
     if dry_run:
@@ -451,6 +482,8 @@ def process_new_items(items: list[dict], config: dict,
             f"Status syncs one-way from GitHub to Jira."
         )
 
+        story_points = resolve_story_points(item, config)
+
         try:
             result = jira_create_issue(
                 project=project,
@@ -461,6 +494,7 @@ def process_new_items(items: list[dict], config: dict,
                 labels=["github-sync", "konveyor"],
                 components=jira_cfg.get("components"),
                 github_url=item["url"],
+                story_points=story_points,
             )
 
             if result and "key" in result:

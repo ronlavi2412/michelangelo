@@ -60,6 +60,7 @@ def _gql_item(
     repo="konveyor/tackle2-hub",
     assignee="alice-dev",
     status="\U0001f3d7 In progress",
+    size=None,
     labels=None,
     body="",
     is_pr=False,
@@ -87,6 +88,8 @@ def _gql_item(
     fv_nodes = []
     if status:
         fv_nodes.append({"name": status, "field": {"name": "Status"}})
+    if size:
+        fv_nodes.append({"name": size, "field": {"name": "Size"}})
     return {"id": f"node-{number}", "content": content, "fieldValues": {"nodes": fv_nodes}}
 
 
@@ -250,6 +253,22 @@ class TestFetchGraphQL:
             fetch_mod.main()
 
         assert _read_output(tmp_path)["total_items"] == 1
+
+    def test_size_extracted(self, fetch_mod, tmp_path):
+        """Size field from Projects v2 is extracted into the item data."""
+        write_config(tmp_path)
+        nodes = [_gql_item(1, size="\U0001f402 Medium")]
+        with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
+            fetch_mod.main()
+        assert _read_output(tmp_path)["items"][0]["size"] == "\U0001f402 Medium"
+
+    def test_size_none_when_absent(self, fetch_mod, tmp_path):
+        """Items without a Size field have size=None."""
+        write_config(tmp_path)
+        nodes = [_gql_item(1)]
+        with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
+            fetch_mod.main()
+        assert _read_output(tmp_path)["items"][0]["size"] is None
 
     def test_merged_pr_detected(self, fetch_mod, tmp_path):
         """Issues closed by a merged PR have has_merged_pr=True."""

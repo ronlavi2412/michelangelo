@@ -82,6 +82,7 @@ class JiraAPIMock:
                 "issuetype": {"name": issue_type},
                 "assignee": {"accountId": assignee_id} if assignee_id else None,
                 "customfield_10020": None,
+                "customfield_10028": None,
                 "customfield_10747": github_url,
                 "labels": [{"name": l} for l in (labels or [])],
             },
@@ -181,6 +182,14 @@ def write_config(tmp_path):
             "sprint_name": "Test Sprint",
             "sprint_id": 12345,
             "board_id": 100,
+            "story_points_field": "customfield_10028",
+            "size_to_points_mapping": {
+                "\U0001f40b X-Large": 21,
+                "\U0001f991 Large": 13,
+                "\U0001f402 Medium": 8,
+                "\U0001f407 Small": 5,
+                "\U0001f994 Tiny": 2,
+            },
             "components": ["UI"],
             "status_mapping": {
                 "Bug": {
@@ -248,6 +257,7 @@ def github_item(number, repo="konveyor/tackle2-hub", assignee="alice-dev", **kw)
         "assignees": [assignee],
         "board_status": kw.get("board_status", "\U0001f3d7 In progress"),
         "sprint": kw.get("sprint"),
+        "size": kw.get("size"),
         "labels": kw.get("labels", []),
         "linked_jira_keys": kw.get("linked_jira_keys", []),
         "linked_issues": kw.get("linked_issues", []),

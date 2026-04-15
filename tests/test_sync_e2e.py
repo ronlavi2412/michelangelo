@@ -91,6 +91,43 @@ class TestLinkedItems:
         assert mapping["mappings"][0]["jira_key"] == "MTA-100"
         assert mapping["mappings"][0]["sync_source"] == "linked"
 
+    def test_story_points_set_on_linked_item(self, sync_mod, tmp_path):
+        """A linked item with a size gets story points set on the Jira ticket."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, linked_jira_keys=["MTA-100"], size="\U0001f407 Small"),
+        ])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW", assignee_id=None)
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        # Should have edits for assignee and story points
+        sp_edits = [(k, f) for k, f in jira.edits if "customfield_10028" in f]
+        assert len(sp_edits) == 1
+        assert sp_edits[0][1]["customfield_10028"] == 5
+
+    def test_story_points_not_overwritten(self, sync_mod, tmp_path):
+        """Story points are not overwritten if already set on the Jira ticket."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, linked_jira_keys=["MTA-100"], size="\U0001f402 Medium"),
+        ])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-scott")
+        jira.issues["MTA-100"]["fields"]["customfield_10028"] = 13
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        # No edits — already assigned and points already set
+        assert len(jira.edits) == 0
+
     def test_skips_if_already_assigned(self, sync_mod, tmp_path):
         """No edit is made when the correct engineer is already assigned."""
         write_config(tmp_path)
@@ -239,6 +276,38 @@ class TestNewItems:
         mapping = _read_mapping(tmp_path)
         assert len(mapping["mappings"]) == 1
         assert mapping["mappings"][0]["sync_source"] == "auto"
+
+    def test_story_points_set_on_creation(self, sync_mod, tmp_path, monkeypatch):
+        """New items with a size get story points set on the created Jira ticket."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, title="Sized issue", size="\U0001f402 Medium"),
+        ])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        fields = jira.created[0]["fields"]
+        assert fields["customfield_10028"] == 8
+
+    def test_no_story_points_when_size_absent(self, sync_mod, tmp_path, monkeypatch):
+        """Items without a size do not get story points set."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(1)])
+        write_mapping(tmp_path)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert "customfield_10028" not in jira.created[0]["fields"]
 
     def test_declined_items_not_created(self, sync_mod, tmp_path, monkeypatch):
         """Items declined by the user are not created."""

@@ -21,6 +21,14 @@
     "sprint_name": "MIG-NET-Frontend Sprint 1",
     "sprint_id": null,
     "board_id": 11806,
+    "story_points_field": "customfield_10028",
+    "size_to_points_mapping": {
+      "🐋 X-Large": 21,
+      "🦑 Large": 13,
+      "🐂 Medium": 8,
+      "🐇 Small": 5,
+      "🦔 Tiny": 2
+    },
     "components": ["UI"],
     "status_mapping": {
       "Bug": {

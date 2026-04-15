@@ -236,6 +236,7 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
             # Extract field values (Status, Sprint)
             board_status = None
             sprint = None
+            size = None
             for fv in node.get("fieldValues", {}).get("nodes", []):
                 if fv is None:
                     continue
@@ -245,6 +246,8 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
                     board_status = fv.get("name")
                 elif field_name == "Sprint":
                     sprint = fv.get("title")
+                elif field_name == "Size":
+                    size = fv.get("name")
 
             # Determine type
             is_pr = "closingIssuesReferences" in content
@@ -278,6 +281,7 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
                 "assignees": assignees,
                 "board_status": board_status,
                 "sprint": sprint,
+                "size": size,
                 "labels": labels,
                 "linked_jira_keys": extract_jira_keys(body),
                 "linked_issues": linked_issues,
@@ -346,6 +350,7 @@ def search_issues_rest(pat: str, assignee: str, org: str, target_repos: list[str
                 "assignees": assignees,
                 "board_status": None,  # Not available via REST search
                 "sprint": None,  # Not available via REST search
+                "size": None,  # Not available via REST search
                 "labels": labels,
                 "linked_jira_keys": extract_jira_keys(body),
                 "linked_issues": [],
