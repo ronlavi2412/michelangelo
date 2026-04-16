@@ -29,6 +29,10 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+# Allow importing sibling modules (google_sheets.py)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import google_sheets  # noqa: E402
+
 # --- Configuration ---
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -55,8 +59,9 @@ if "--approve" in sys.argv:
 
 # Module-level state (set in main)
 _jira_creds: dict = {}
-_github_pat: str = ""
 _sync_config: dict = {}
+_sheets_ws = None       # gspread Worksheet (or None if not configured)
+_sheets_rows: list = [] # cached sheet rows (list of dicts)
 
 # ANSI colors
 GREEN = "\033[92m"
@@ -216,27 +221,6 @@ def jira_get_transitions(key: str) -> list[dict]:
     result = jira_request(f"issue/{key}/transitions")
     return result.get("transitions", []) if result else []
 
-
-
-# --- GitHub API ---
-
-
-def github_add_comment(repo: str, issue_number: int, body: str) -> bool:
-    """Add a comment to a GitHub issue."""
-    url = f"https://api.github.com/repos/{repo}/issues/{issue_number}/comments"
-    headers = {
-        "Authorization": f"bearer {_github_pat}",
-        "Accept": "application/vnd.github.v3+json",
-        "Content-Type": "application/json",
-    }
-    data = json.dumps({"body": body}).encode()
-    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return resp.status == 201
-    except urllib.error.HTTPError as e:
-        print(f"{RED}ERROR:{RESET} Failed to comment on {repo}#{issue_number}: {e.code}")
-        return False
 
 
 # --- Verification ---
@@ -489,7 +473,33 @@ def process_linked_items(items: list[dict], config: dict,
                     "sync_source": "linked",
                 })
 
+                # Record pair in Google Sheet
+                if _sheets_ws is not None and not dry_run:
+                    repo_short_link = item["repo"].split("/")[1]
+                    github_id = f"{repo_short_link}#{item['number']}"
+                    board_status = item.get("board_status", "")
+                    jira_status = issue_fields.get("status", {}).get("name", "")
+                    if not google_sheets.find_by_github_id(_sheets_rows, github_id):
+                        google_sheets.append_pair(
+                            _sheets_ws, github_id, jira_key, board_status, jira_status,
+                            github_url=item["url"], jira_url=f"{JIRA_BASE}/browse/{jira_key}",
+                            fields={
+                                "title": f"[{repo_short_link}#{item['number']}] {item['title']}",
+                                "engineer": engineer_name,
+                                "jira_type": item.get("suggested_jira_type", "Story"),
+                                "story_points": story_points if story_points is not None else "",
+                                "priority": jira_priority or "",
+                                "fix_version": fix_version or "",
+                                "sync_source": "linked",
+                                "github_labels": ", ".join(item.get("labels") or []),
+                                "github_size": item.get("size") or "",
+                                "github_priority": item.get("priority") or "",
+                                "github_milestone": item.get("milestone") or "",
+                            },
+                        )
+
             status = issue_fields.get("status", {}).get("name", "?")
+            item["_jira_status"] = status
             change_str = " | ".join(changes) if changes else "no changes needed"
             repo_short = item["repo"].split("/")[1]
             actions.append(
@@ -695,10 +705,27 @@ def process_new_items(items: list[dict], config: dict,
                 link_title = f"GitHub: {repo_short}#{item['number']}"
                 jira_add_remote_link(jira_key, item["url"], link_title)
 
-                # Add comment on GitHub issue linking back to Jira
-                jira_url = f"{JIRA_BASE}/browse/{jira_key}"
-                gh_comment = f"Mirrored to Jira: [{jira_key}]({jira_url})"
-                github_add_comment(item["repo"], item["number"], gh_comment)
+                # Record pair in Google Sheet
+                if _sheets_ws is not None:
+                    github_id = f"{repo_short}#{item['number']}"
+                    board_status = item.get("board_status", "")
+                    google_sheets.append_pair(
+                        _sheets_ws, github_id, jira_key, board_status, target_jira_status,
+                        github_url=item["url"], jira_url=f"{JIRA_BASE}/browse/{jira_key}",
+                        fields={
+                            "title": summary,
+                            "engineer": eng_name,
+                            "jira_type": item["suggested_jira_type"],
+                            "story_points": story_points if story_points is not None else "",
+                            "priority": priority or "",
+                            "fix_version": fix_version or "",
+                            "sync_source": "auto",
+                            "github_labels": ", ".join(item.get("labels") or []),
+                            "github_size": item.get("size") or "",
+                            "github_priority": item.get("priority") or "",
+                            "github_milestone": item.get("milestone") or "",
+                        },
+                    )
 
                 actions.append(
                     f"  {GREEN}CREATED{RESET} {jira_key} <- {repo_short}#{item['number']} ({item['suggested_jira_type']}, {eng_name})"
@@ -799,6 +826,7 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
             continue
 
         current_status = issue.get("fields", {}).get("status", {}).get("name", "")
+        item["_jira_status"] = current_status
         if current_status == target_jira_status:
             continue  # Already in sync
 
@@ -814,6 +842,7 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
         if matching:
             ok = jira_transition(jira_key, matching[0]["id"])
             if ok:
+                item["_jira_status"] = target_jira_status
                 repo_short = item["repo"].split("/")[1]
                 actions.append(
                     f"  {GREEN}STATUS{RESET} {jira_key}: {current_status} -> {target_jira_status} (from {repo_short}#{item['number']})"
@@ -981,10 +1010,21 @@ def main():
     print()
 
     # Load credentials
-    global _jira_creds, _github_pat, _sync_config
+    global _jira_creds, _sync_config, _sheets_ws, _sheets_rows
     _jira_creds = load_env_vars()
-    _github_pat = os.environ.get("GITHUB_PAT", "")
     _sync_config = config
+
+    # Load Google Sheets (optional)
+    sheets_creds = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "")
+    sheet_id = os.environ.get("GOOGLE_SHEET_ID", "")
+    if sheets_creds and sheet_id:
+        _sheets_ws = google_sheets.load_sheet(sheet_id, sheets_creds)
+        if _sheets_ws:
+            google_sheets.ensure_header(_sheets_ws)
+            _sheets_rows = google_sheets.read_all_rows(_sheets_ws)
+            print(f"Google Sheets: loaded {len(_sheets_rows)} existing rows")
+    else:
+        print(f"{YELLOW}NOTE:{RESET} Google Sheets not configured (GOOGLE_SERVICE_ACCOUNT_JSON / GOOGLE_SHEET_ID)")
 
     # Categorize
     print(f"{BLUE}Categorizing items...{RESET}")
@@ -1021,6 +1061,37 @@ def main():
         else:
             print(f"  {GREEN}All statuses in sync{RESET}")
         print()
+
+    # Update Google Sheet rows for all tracked items
+    if _sheets_ws is not None and not DRY_RUN:
+        engineers = config.get("engineers", {})
+        all_tracked = categories["linked"] + categories["mapped"] + categories["jira_match"]
+        updated_count = 0
+        for item in all_tracked:
+            repo_short = item["repo"].split("/")[1]
+            github_id = f"{repo_short}#{item['number']}"
+            board_status = item.get("board_status", "")
+            jira_status = item.get("_jira_status", "")
+            eng_login = item["assignees"][0] if item.get("assignees") else None
+            eng_name = engineers.get(eng_login, {}).get("name", eng_login or "")
+            update_fields = {
+                "engineer": eng_name,
+                "story_points": resolve_story_points(item, config) or "",
+                "priority": resolve_priority(item, config) or "",
+                "fix_version": resolve_fix_version(item, config) or "",
+                "github_size": item.get("size") or "",
+                "github_priority": item.get("priority") or "",
+                "github_milestone": item.get("milestone") or "",
+            }
+            for idx, row in enumerate(_sheets_rows):
+                if row.get("github_issue_id") == github_id:
+                    # row_index is idx+2 (1-based, header is row 1)
+                    google_sheets.update_pair(_sheets_ws, idx + 2, board_status, jira_status,
+                                              fields=update_fields)
+                    updated_count += 1
+                    break
+        if updated_count:
+            print(f"  Google Sheets: updated {updated_count} existing rows")
 
     # Sprint audit (reverse check: Jira sprint -> GitHub)
     print(f"{BOLD}--- Sprint Audit (Jira -> GitHub) ---{RESET}")

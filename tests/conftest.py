@@ -70,7 +70,6 @@ class JiraAPIMock:
         self.edits: list[tuple[str, dict]] = []
         self.transitioned: list[tuple[str, str]] = []
         self.remote_links: list[tuple[str, dict]] = []
-        self.github_comments: list[tuple[str, int, str]] = []
         self._next_id = 500
 
     def add_issue(self, key, status, assignee_id=None, issue_type="Story",
@@ -109,14 +108,6 @@ class JiraAPIMock:
     def handle(self, req, **kwargs):
         url = req.full_url
         method = req.method or ("POST" if req.data else "GET")
-
-        # GitHub API calls (comments on issues)
-        m = re.search(r"api\.github\.com/repos/([^/]+/[^/]+)/issues/(\d+)/comments", url)
-        if m and method == "POST":
-            repo, number = m.group(1), int(m.group(2))
-            data = json.loads(req.data)
-            self.github_comments.append((repo, number, data.get("body", "")))
-            return MockHTTPResponse({"id": 1, "html_url": f"https://github.com/{repo}/issues/{number}#comment"}, status=201)
 
         if "search/jql" in url:
             return self._handle_search(url)
@@ -307,3 +298,44 @@ def github_item(number, repo="konveyor/tackle2-hub", assignee="alice-dev", **kw)
         "has_merged_pr": kw.get("has_merged_pr", False),
         "suggested_jira_type": kw.get("suggested_jira_type", "Story"),
     }
+
+
+# ---------------------------------------------------------------------------
+# Google Sheets mock
+# ---------------------------------------------------------------------------
+
+
+class SheetsMock:
+    """Patches google_sheets functions on the sync module to track writes.
+
+    Usage:
+        sheets = SheetsMock.install(sync_mod, monkeypatch)
+        # ... run sync ...
+        assert sheets.appended[0][:2] == ("tackle2-hub#1", "MTA-500")
+    """
+
+    def __init__(self):
+        self.appended: list[tuple] = []   # (github_id, jira_key, status, jira_status, fields)
+        self.updated: list[tuple] = []    # (row_index, status, jira_status, fields)
+
+    @classmethod
+    def install(cls, sync_mod, monkeypatch):
+        """Patch google_sheets functions on the sync module and set env vars."""
+        mock = cls()
+        monkeypatch.setenv("GOOGLE_SERVICE_ACCOUNT_JSON", "/fake/creds.json")
+        monkeypatch.setenv("GOOGLE_SHEET_ID", "fake-sheet-id")
+
+        gs = sync_mod.google_sheets
+        monkeypatch.setattr(gs, "load_sheet", lambda *a: "mock_worksheet")
+        monkeypatch.setattr(gs, "ensure_header", lambda *a: None)
+        monkeypatch.setattr(gs, "read_all_rows", lambda *a: [])
+        monkeypatch.setattr(gs, "find_by_github_id", lambda rows, gid: None)
+        monkeypatch.setattr(
+            gs, "append_pair",
+            lambda ws, gid, jkey, status, jira_status="", github_url="", jira_url="", fields=None: mock.appended.append((gid, jkey, status, jira_status, fields)) or True,
+        )
+        monkeypatch.setattr(
+            gs, "update_pair",
+            lambda ws, idx, status, jira_status="", fields=None: mock.updated.append((idx, status, jira_status, fields)) or True,
+        )
+        return mock

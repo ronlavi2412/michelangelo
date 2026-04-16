@@ -13,6 +13,7 @@ import pytest
 
 from conftest import (
     JiraAPIMock,
+    SheetsMock,
     github_item,
     import_script,
     write_config,
@@ -31,7 +32,6 @@ def sync_mod(tmp_path, monkeypatch):
     """Import the sync script with all I/O redirected to tmp_path."""
     monkeypatch.setenv("ATLASSIAN_OAUTH_TOKEN", "test-token")
     monkeypatch.setenv("JIRA_EMAIL", "test@test.com")
-    monkeypatch.setenv("GITHUB_PAT", "ghp_test_token")
     mod = import_script("sync_jira", "sync-github-to-jira.py")
     monkeypatch.setattr(mod, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(mod, "CONFIG_FILE", tmp_path / "config.json")
@@ -739,11 +739,11 @@ class TestFullSync:
 
 
 # ---------------------------------------------------------------------------
-# Remote links and GitHub comments
+# Remote links and Google Sheets
 # ---------------------------------------------------------------------------
 
 
-class TestRemoteLinkAndComment:
+class TestRemoteLinkAndSheets:
 
     def test_remote_link_added_on_creation(self, sync_mod, tmp_path, monkeypatch):
         """Creating a Jira ticket adds a remote link to the GitHub issue."""
@@ -766,11 +766,129 @@ class TestRemoteLinkAndComment:
         assert link_obj["url"] == "https://github.com/konveyor/tackle2-ui/issues/42"
         assert "tackle2-ui#42" in link_obj["title"]
 
-    def test_github_comment_posted_on_creation(self, sync_mod, tmp_path, monkeypatch):
-        """Creating a Jira ticket posts a comment on the GitHub issue."""
+    def test_sheets_row_appended_on_creation(self, sync_mod, tmp_path, monkeypatch):
+        """Creating a Jira ticket appends a row to Google Sheets."""
         write_config(tmp_path)
         write_github_data(tmp_path, [
-            github_item(42, repo="konveyor/tackle2-ui", title="New feature"),
+            github_item(42, repo="konveyor/tackle2-ui", title="New feature",
+                        board_status="\U0001f3d7 In progress"),
+        ])
+        write_mapping(tmp_path)
+
+        sheets = SheetsMock.install(sync_mod, monkeypatch)
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(sheets.appended) == 1
+        github_id, jira_key, status, jira_status, fields = sheets.appended[0]
+        assert github_id == "tackle2-ui#42"
+        assert jira_key == "MTA-500"
+        assert status == "\U0001f3d7 In progress"
+        assert jira_status == "In Progress"
+        assert fields["engineer"] == "Alice Developer"
+        assert fields["jira_type"] == "Story"
+        assert fields["sync_source"] == "auto"
+
+    def test_sheets_fields_on_linked_item(self, sync_mod, tmp_path, monkeypatch):
+        """A linked item appends a Sheets row with all field data."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, linked_jira_keys=["MTA-100"],
+                        priority="\U0001f30b Urgent", size="\U0001f402 Medium",
+                        milestone="v0.10.0"),
+        ])
+        write_mapping(tmp_path)
+
+        sheets = SheetsMock.install(sync_mod, monkeypatch)
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW", assignee_id=None)
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(sheets.appended) == 1
+        _, _, _, _, fields = sheets.appended[0]
+        assert fields["engineer"] == "Alice Developer"
+        assert fields["jira_type"] == "Story"
+        assert fields["story_points"] == 8
+        assert fields["priority"] == "Blocker"
+        assert fields["fix_version"] == "MTA 8.2.0"
+        assert fields["sync_source"] == "linked"
+        assert fields["github_size"] == "\U0001f402 Medium"
+        assert fields["github_priority"] == "\U0001f30b Urgent"
+        assert fields["github_milestone"] == "v0.10.0"
+
+    def test_sheets_update_includes_fields(self, sync_mod, tmp_path, monkeypatch):
+        """Bulk update writes mutable fields to existing sheet rows."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress",
+                        priority="\U0001f3d4 High", size="\U0001f407 Small"),
+        ])
+        write_mapping(tmp_path, mappings=[_existing_mapping(1, "MTA-200")])
+
+        sheets = SheetsMock.install(sync_mod, monkeypatch)
+        gs = sync_mod.google_sheets
+        monkeypatch.setattr(gs, "read_all_rows", lambda *a: [
+            {"github_issue_id": "tackle2-hub#1", "jira_issue_id": "MTA-200"},
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(sheets.updated) == 1
+        _, _, _, update_fields = sheets.updated[0]
+        assert update_fields["engineer"] == "Alice Developer"
+        assert update_fields["story_points"] == 5
+        assert update_fields["priority"] == "Major"
+        assert update_fields["github_size"] == "\U0001f407 Small"
+        assert update_fields["github_priority"] == "\U0001f3d4 High"
+
+    def test_no_remote_link_or_sheets_on_decline(self, sync_mod, tmp_path, monkeypatch):
+        """Declined items get no remote link or Sheets write."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(1)])
+        write_mapping(tmp_path)
+
+        sheets = SheetsMock.install(sync_mod, monkeypatch)
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "none")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.remote_links) == 0
+        assert len(sheets.appended) == 0
+
+    def test_no_remote_link_or_sheets_in_dry_run(self, sync_mod, tmp_path, monkeypatch):
+        """Dry-run mode does not create remote links or Sheets rows."""
+        monkeypatch.setattr(sync_mod, "DRY_RUN", True)
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(1)])
+        write_mapping(tmp_path)
+
+        sheets = SheetsMock.install(sync_mod, monkeypatch)
+        jira = JiraAPIMock()
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.remote_links) == 0
+        assert len(sheets.appended) == 0
+
+    def test_sheets_not_configured(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Sync works without Google Sheets env vars configured."""
+        monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_JSON", raising=False)
+        monkeypatch.delenv("GOOGLE_SHEET_ID", raising=False)
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, title="New feature"),
         ])
         write_mapping(tmp_path)
 
@@ -780,39 +898,6 @@ class TestRemoteLinkAndComment:
         with patch("urllib.request.urlopen", side_effect=jira.handle):
             sync_mod.main()
 
-        assert len(jira.github_comments) == 1
-        repo, number, body = jira.github_comments[0]
-        assert repo == "konveyor/tackle2-ui"
-        assert number == 42
-        assert "MTA-500" in body
-        assert "test.atlassian.net/browse/MTA-500" in body
-
-    def test_no_remote_link_or_comment_on_decline(self, sync_mod, tmp_path, monkeypatch):
-        """Declined items get no remote link or GitHub comment."""
-        write_config(tmp_path)
-        write_github_data(tmp_path, [github_item(1)])
-        write_mapping(tmp_path)
-
-        jira = JiraAPIMock()
-        monkeypatch.setattr("builtins.input", lambda: "none")
-
-        with patch("urllib.request.urlopen", side_effect=jira.handle):
-            sync_mod.main()
-
-        assert len(jira.remote_links) == 0
-        assert len(jira.github_comments) == 0
-
-    def test_no_remote_link_or_comment_in_dry_run(self, sync_mod, tmp_path, monkeypatch):
-        """Dry-run mode does not create remote links or GitHub comments."""
-        monkeypatch.setattr(sync_mod, "DRY_RUN", True)
-        write_config(tmp_path)
-        write_github_data(tmp_path, [github_item(1)])
-        write_mapping(tmp_path)
-
-        jira = JiraAPIMock()
-
-        with patch("urllib.request.urlopen", side_effect=jira.handle):
-            sync_mod.main()
-
-        assert len(jira.remote_links) == 0
-        assert len(jira.github_comments) == 0
+        assert len(jira.created) == 1
+        output = capsys.readouterr().out
+        assert "Google Sheets not configured" in output

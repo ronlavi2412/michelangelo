@@ -1,0 +1,147 @@
+"""
+Google Sheets integration for GitHub-to-Jira sync.
+
+Stores mirrored pairs (GitHub issue <-> Jira ticket) in a Google Sheet
+for visibility and tracking.
+
+Requires:
+  - gspread + google-auth
+  - GOOGLE_SERVICE_ACCOUNT_JSON env var (path to service account key file)
+  - GOOGLE_SHEET_ID env var (spreadsheet ID from the sheet URL)
+
+Sheet columns:
+  github_issue_id | jira_issue_id | title | engineer |
+  github_issue_status | jira_issue_status |
+  jira_type | story_points | github_size | priority | github_priority |
+  fix_version | github_milestone | github_labels |
+  created_at | updated_at | sync_source
+"""
+
+import os
+
+import gspread
+from google.oauth2.service_account import Credentials
+
+from datetime import datetime, timezone
+
+SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
+
+HEADER_ROW = [
+    "github_issue_id", "jira_issue_id", "title", "engineer",
+    "github_issue_status", "jira_issue_status",
+    "jira_type", "story_points", "github_size", "priority", "github_priority",
+    "fix_version", "github_milestone", "github_labels",
+    "created_at", "updated_at", "sync_source",
+]
+
+
+def _col(name: str) -> int:
+    """Return the 1-based column index for a header name."""
+    return HEADER_ROW.index(name) + 1
+
+
+def load_sheet(sheet_id: str, creds_path: str, sheet_name: str = "Sheet1") -> gspread.Worksheet | None:
+    """Authenticate and return the worksheet. Returns None on failure."""
+    try:
+        creds = Credentials.from_service_account_file(creds_path, scopes=SCOPES)
+        client = gspread.authorize(creds)
+        spreadsheet = client.open_by_key(sheet_id)
+        return spreadsheet.worksheet(sheet_name)
+    except Exception as e:
+        print(f"\033[93mWARN:\033[0m Google Sheets: failed to load sheet: {e}")
+        return None
+
+
+def read_all_rows(worksheet: gspread.Worksheet) -> list[dict]:
+    """Read all rows from the sheet as a list of dicts (keyed by header)."""
+    try:
+        records = worksheet.get_all_records()
+        return records
+    except Exception as e:
+        print(f"\033[93mWARN:\033[0m Google Sheets: failed to read rows: {e}")
+        return []
+
+
+def find_by_github_id(rows: list[dict], github_id: str) -> dict | None:
+    """Find a row by github_issue_id (in-memory lookup from pre-loaded rows)."""
+    for row in rows:
+        if row.get("github_issue_id") == github_id:
+            return row
+    return None
+
+
+def append_pair(worksheet: gspread.Worksheet, github_id: str, jira_key: str,
+                status: str, jira_status: str = "",
+                github_url: str = "", jira_url: str = "",
+                fields: dict | None = None) -> bool:
+    """Append a new mirrored pair row to the sheet."""
+    f = fields or {}
+    now = datetime.now(timezone.utc).isoformat()
+    gh_cell = f'=HYPERLINK("{github_url}", "{github_id}")' if github_url else github_id
+    jira_cell = f'=HYPERLINK("{jira_url}", "{jira_key}")' if jira_url else jira_key
+    row = [
+        gh_cell, jira_cell, f.get("title", ""), f.get("engineer", ""),
+        status, jira_status,
+        f.get("jira_type", ""),
+        f.get("story_points", ""),
+        f.get("github_size", ""),
+        f.get("priority", ""),
+        f.get("github_priority", ""),
+        f.get("fix_version", ""),
+        f.get("github_milestone", ""),
+        f.get("github_labels", ""),
+        now, now, f.get("sync_source", ""),
+    ]
+    try:
+        worksheet.append_row(row, value_input_option="USER_ENTERED")
+        return True
+    except Exception as e:
+        print(f"\033[93mWARN:\033[0m Google Sheets: failed to append row: {e}")
+        return False
+
+
+def update_pair(worksheet: gspread.Worksheet, row_index: int,
+                status: str, jira_status: str = "",
+                fields: dict | None = None) -> bool:
+    """Update updated_at, statuses, and mutable fields for an existing row.
+
+    row_index is 1-based (as returned by gspread), with row 1 being the header.
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        worksheet.update_cell(row_index, _col("updated_at"), now)
+        worksheet.update_cell(row_index, _col("github_issue_status"), status)
+        worksheet.update_cell(row_index, _col("jira_issue_status"), jira_status)
+        if fields:
+            mutable = ("engineer", "story_points", "priority", "fix_version",
+                        "github_size", "github_priority", "github_milestone")
+            for key in mutable:
+                if key in fields:
+                    worksheet.update_cell(row_index, _col(key), fields[key])
+        return True
+    except Exception as e:
+        print(f"\033[93mWARN:\033[0m Google Sheets: failed to update row {row_index}: {e}")
+        return False
+
+
+def ensure_header(worksheet: gspread.Worksheet) -> None:
+    """Ensure the header row exists. If columns were reordered, migrates existing data."""
+    try:
+        first_row = worksheet.row_values(1)
+        if not first_row:
+            worksheet.update([HEADER_ROW], "A1:Q1", value_input_option="USER_ENTERED")
+        elif first_row != HEADER_ROW:
+            old_header = first_row
+            # Read all data rows keyed by the OLD header
+            all_data = worksheet.get_all_records()
+            # Build new rows in the correct column order
+            new_rows = [HEADER_ROW]
+            for record in all_data:
+                new_rows.append([record.get(col, "") for col in HEADER_ROW])
+            # Overwrite the entire sheet
+            last_col = chr(ord("A") + len(HEADER_ROW) - 1)
+            cell_range = f"A1:{last_col}{len(new_rows)}"
+            worksheet.update(new_rows, cell_range, value_input_option="USER_ENTERED")
+            print(f"Google Sheets: migrated {len(all_data)} rows to new column order")
+    except Exception as e:
+        print(f"\033[93mWARN:\033[0m Google Sheets: failed to ensure header: {e}")
