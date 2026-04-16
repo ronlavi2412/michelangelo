@@ -1008,9 +1008,9 @@ def main():
             }
             for idx, row in enumerate(_sheets_rows):
                 if row.get("github_issue_id") == github_id:
-                    google_sheets.update_pair(_sheets_ws, idx + 2, board_status, jira_status,
-                                              fields=update_fields)
-                    updated_count += 1
+                    if google_sheets.update_pair(_sheets_ws, idx + 2, board_status, jira_status,
+                                                  fields=update_fields):
+                        updated_count += 1
                     break
         if updated_count:
             print(f"  Google Sheets: updated {updated_count} existing rows")

@@ -40,6 +40,11 @@ def _col(name: str) -> int:
     return HEADER_ROW.index(name) + 1
 
 
+def _cell_ref(row_index: int, col_name: str) -> str:
+    """Return A1-notation cell reference (e.g., 'E5') for a row and column name."""
+    return f"{chr(ord('A') + HEADER_ROW.index(col_name))}{row_index}"
+
+
 def load_sheet(sheet_id: str, creds_path: str, sheet_name: str = "Sheet1") -> gspread.Worksheet | None:
     """Authenticate and return the worksheet. Returns None on failure."""
     try:
@@ -106,18 +111,22 @@ def update_pair(worksheet: gspread.Worksheet, row_index: int,
     """Update updated_at, statuses, and mutable fields for an existing row.
 
     row_index is 1-based (as returned by gspread), with row 1 being the header.
+    Uses batch_update to send all cell changes in a single API call.
     """
     now = datetime.now(timezone.utc).isoformat()
     try:
-        worksheet.update_cell(row_index, _col("updated_at"), now)
-        worksheet.update_cell(row_index, _col("github_issue_status"), status)
-        worksheet.update_cell(row_index, _col("jira_issue_status"), jira_status)
+        updates = [
+            {"range": _cell_ref(row_index, "updated_at"), "values": [[now]]},
+            {"range": _cell_ref(row_index, "github_issue_status"), "values": [[status]]},
+            {"range": _cell_ref(row_index, "jira_issue_status"), "values": [[jira_status]]},
+        ]
         if fields:
             mutable = ("engineer", "story_points", "priority", "fix_version",
                         "github_size", "github_priority", "github_milestone")
             for key in mutable:
                 if key in fields:
-                    worksheet.update_cell(row_index, _col(key), fields[key])
+                    updates.append({"range": _cell_ref(row_index, key), "values": [[fields[key]]]})
+        worksheet.batch_update(updates, value_input_option="USER_ENTERED")
         return True
     except Exception as e:
         print(f"\033[93mWARN:\033[0m Google Sheets: failed to update row {row_index}: {e}")
