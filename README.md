@@ -6,23 +6,28 @@ One-way sync from GitHub (konveyor org) to Jira (MTA project) for the MIG-NET Fr
 
 - Fetches open issues and PRs from the [Konveyor GitHub Projects board](https://github.com/orgs/konveyor/projects/67/views/35) assigned to team members
 - Detects existing Jira tickets linked in GitHub issue descriptions (QE-reported bugs)
-- Assigns engineers to those existing Jira tickets
+- Assigns engineers to those existing Jira tickets and sets story points, priority, fixVersion
 - Creates new MTA Jira tickets for untracked GitHub work (always asks before creating)
 - Syncs board statuses from GitHub to Jira
-- Adds items to the Sprint
+- Records all pairs in a Google Sheet for visibility and audit
 
 ## Quick Start
 
 ```bash
 # 1. Set required environment variables
-export GITHUB_PAT=ghp_your_token_here          # GitHub PAT (read:project + repo scopes)
-export ATLASSIAN_OAUTH_TOKEN=your_token_here    # Jira Cloud API token
-export JIRA_EMAIL=you@example.com                # Jira account email
+export GITHUB_PAT=ghp_your_token_here                    # GitHub PAT (read:project + repo scopes)
+export ATLASSIAN_OAUTH_TOKEN=your_token_here              # Jira Cloud API token
+export JIRA_EMAIL=you@example.com                          # Jira account email
+export GOOGLE_SERVICE_ACCOUNT_JSON=/path/to/sa-key.json   # Google service account key
+export GOOGLE_SHEET_ID=your_spreadsheet_id                # Google Sheet ID from URL
 
-# 2. Fetch GitHub data
+# 2. Install dependencies
+pip install gspread google-auth
+
+# 3. Fetch GitHub data
 python3 scripts/fetch-github-project-issues.py
 
-# 3. Sync to Jira (interactive - asks before creating tickets)
+# 4. Sync to Jira (interactive - asks before creating tickets)
 python3 scripts/sync-github-to-jira.py
 
 # Or preview without making changes
@@ -38,6 +43,8 @@ available when the scripts run:
 export GITHUB_PAT=ghp_your_token_here
 export ATLASSIAN_OAUTH_TOKEN=your_token_here
 export JIRA_EMAIL=you@example.com
+export GOOGLE_SERVICE_ACCOUNT_JSON=/path/to/sa-key.json
+export GOOGLE_SHEET_ID=your_spreadsheet_id
 claude                    # launch Claude Code with tokens in the environment
 
 # Then use the skill shortcut
@@ -49,10 +56,13 @@ claude                    # launch Claude Code with tokens in the environment
 
 ## Requirements
 
-- Python 3.10+ (stdlib only, no pip install needed)
+- Python 3.10+
+- `gspread>=6.0` and `google-auth>=2.0` (`pip install gspread google-auth`)
 - `GITHUB_PAT` with `read:project` and `repo` scopes
 - `ATLASSIAN_OAUTH_TOKEN` (Jira Cloud API token)
 - `JIRA_EMAIL` (your Jira account email for API auth)
+- `GOOGLE_SERVICE_ACCOUNT_JSON` (path to Google service account key JSON file)
+- `GOOGLE_SHEET_ID` (spreadsheet ID from the Google Sheets URL)
 
 ## Architecture
 
@@ -65,12 +75,12 @@ fetch-github-project-issues.py --> data/sync/github-project-issues.json
         v
 sync-github-to-jira.py (Jira REST API)
         |
-        +--> Linked items: assign engineer in Jira
-        +--> Mapped items: sync status
+        +--> Linked items: assign engineer, set story points/priority/fixVersion
+        +--> Tracked items: sync board status to Jira status
         +--> New items: propose for user approval --> create in MTA
         |
         v
-data/sync/mapping.json (persistent state)
+Google Sheet (persistent state, source of truth for tracked pairs)
 ```
 
 ## Configuration
@@ -105,23 +115,24 @@ Edit the `github.repos` array in `config.json`.
 
 Edit `jira.status_mapping` in `config.json`. Keys are the GitHub Projects board statuses (including emoji), values are the Jira status names.
 
-### Sprint
-
-Once your Sprint is created in Jira:
-1. Find the sprint ID (from any issue in that sprint, check `customfield_10020`)
-2. Set `jira.sprint_id` in `config.json`
-3. New tickets will be assigned to the sprint automatically
-
 ## File Structure
 
 ```
 config.json                         # All configuration (engineers, repos, statuses)
+pyproject.toml                      # Python project metadata + dependencies
+Makefile                            # fetch, sync, dry-run, lint, test targets
 scripts/
   fetch-github-project-issues.py    # GitHub Projects v2 data fetcher
   sync-github-to-jira.py            # Jira REST API sync + interactive approval
+  google_sheets.py                  # Google Sheets integration layer
+  backfill-sheet.py                 # One-time utility to populate sheet from APIs
 data/sync/
   github-project-issues.json        # Fetched GitHub data (regenerated each run)
-  mapping.json                      # Persistent GitHub->Jira ID mapping
+  mapping.json                      # Historical GitHub->Jira mapping (backup only)
+tests/
+  conftest.py                       # JiraAPIMock, SheetsMock, test helpers
+  test_fetch_e2e.py                 # Fetch script tests (29 tests)
+  test_sync_e2e.py                  # Sync script tests (50+ tests)
 .claude/
   agents/github-jira-sync.md        # Claude Code agent specification
   skills/sync-mta.md                # Claude Code /sync-mta skill
@@ -129,9 +140,8 @@ data/sync/
 
 ## De-duplication
 
-The sync never creates duplicate tickets. It checks 4 layers:
+The sync never creates duplicate tickets. It checks 3 layers:
 
-1. **Jira links in GitHub description** - Parses issue body for MTA-xxx, MTV-xxx, or Jira URLs
-2. **mapping.json** - Checks persistent mapping from previous syncs
-3. **Jira JQL search** - Searches for `[repo#number]` pattern in ticket summaries
-4. **User confirmation** - Always asks before creating new tickets
+1. **Google Sheet** - Reads all tracked pairs at startup; if a GitHub issue is already recorded, it's treated as "tracked" (status sync only, no creation)
+2. **Jira keys in GitHub description** - Parses issue body and comments for MTA-xxx, MTV-xxx, or Jira URLs; these are treated as "linked" (field sync, then recorded in sheet)
+3. **User confirmation** - Items with no existing Jira ticket are proposed interactively; user must approve before creation
