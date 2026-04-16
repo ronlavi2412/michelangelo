@@ -514,7 +514,7 @@ def process_new_items(items: list[dict], config: dict,
         jira_type = item["suggested_jira_type"]
         board_status = item.get("board_status", "")
         type_map = status_map.get(jira_type, {})
-        target_jira_status = type_map.get(board_status) or "NEW"
+        target_jira_status = type_map.get(board_status) or "New"
 
         # Resolve story points from size
         size = item.get("size", "")
@@ -737,7 +737,7 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
         if item.get("has_merged_pr") and "pr_merged" in type_map:
             target_jira_status = type_map["pr_merged"]
         else:
-            target_jira_status = type_map.get(board_status) or "NEW"
+            target_jira_status = type_map.get(board_status)
 
         if not target_jira_status:
             continue
