@@ -1,12 +1,11 @@
 """End-to-end tests for scripts/sync-github-to-jira.py
 
-Each test writes config.json, github-project-issues.json, and mapping.json
-to a temp directory, patches the module's path constants, mocks
-urllib.request.urlopen via JiraAPIMock, then runs main() and asserts on
-Jira API calls made and the updated mapping.json.
+Each test writes config.json and github-project-issues.json to a temp
+directory, patches the module's path constants, mocks urllib.request.urlopen
+via JiraAPIMock and Google Sheets via SheetsMock, then runs main() and
+asserts on Jira API calls and sheet writes.
 """
 
-import json
 from unittest.mock import patch
 
 import pytest
@@ -18,7 +17,6 @@ from conftest import (
     import_script,
     write_config,
     write_github_data,
-    write_mapping,
 )
 
 
@@ -38,28 +36,16 @@ def sync_mod(tmp_path, monkeypatch):
     sync_dir = tmp_path / "data" / "sync"
     monkeypatch.setattr(mod, "SYNC_DIR", sync_dir)
     monkeypatch.setattr(mod, "GH_DATA_FILE", sync_dir / "github-project-issues.json")
-    monkeypatch.setattr(mod, "MAPPING_FILE", sync_dir / "mapping.json")
     monkeypatch.setattr(mod, "DRY_RUN", False)
     return mod
 
 
-def _read_mapping(tmp_path):
-    return json.loads((tmp_path / "data" / "sync" / "mapping.json").read_text())
-
-
-def _existing_mapping(number, jira_key, repo="konveyor/tackle2-hub", engineer="alice-dev"):
-    """Build a mapping entry for an already-tracked item."""
+def _existing_sheet_row(number, jira_key, repo="konveyor/tackle2-hub"):
+    """Build a sheet row dict for an already-tracked item."""
+    repo_short = repo.split("/")[1]
     return {
-        "github_url": f"https://github.com/{repo}/issues/{number}",
-        "github_repo": repo,
-        "github_number": number,
-        "github_title": f"Test issue {number}",
-        "jira_key": jira_key,
-        "jira_url": f"https://test.atlassian.net/browse/{jira_key}",
-        "created_at": "2026-04-14T10:00:00+00:00",
-        "last_synced": "2026-04-14T10:00:00+00:00",
-        "engineer": engineer,
-        "sync_source": "auto",
+        "github_issue_id": f"{repo_short}#{number}",
+        "jira_issue_id": jira_key,
     }
 
 
@@ -70,11 +56,11 @@ def _existing_mapping(number, jira_key, repo="konveyor/tackle2-hub", engineer="a
 
 class TestLinkedItems:
 
-    def test_assigns_engineer(self, sync_mod, tmp_path):
+    def test_assigns_engineer(self, sync_mod, tmp_path, monkeypatch):
         """An item with a Jira key in its GH body gets the engineer assigned."""
         write_config(tmp_path)
         write_github_data(tmp_path, [github_item(1, linked_jira_keys=["MTA-100"])])
-        write_mapping(tmp_path)
+        sheets = SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-100", status="NEW", assignee_id=None)
@@ -87,18 +73,17 @@ class TestLinkedItems:
         assert key == "MTA-100"
         assert fields["assignee"]["accountId"] == "acc-scott"
 
-        mapping = _read_mapping(tmp_path)
-        assert len(mapping["mappings"]) == 1
-        assert mapping["mappings"][0]["jira_key"] == "MTA-100"
-        assert mapping["mappings"][0]["sync_source"] == "linked"
+        assert len(sheets.appended) == 1
+        assert sheets.appended[0][1] == "MTA-100"
+        assert sheets.appended[0][4]["sync_source"] == "linked"
 
-    def test_story_points_set_on_linked_item(self, sync_mod, tmp_path):
+    def test_story_points_set_on_linked_item(self, sync_mod, tmp_path, monkeypatch):
         """A linked item with a size gets story points set on the Jira ticket."""
         write_config(tmp_path)
         write_github_data(tmp_path, [
             github_item(1, linked_jira_keys=["MTA-100"], size="\U0001f407 Small"),
         ])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-100", status="NEW", assignee_id=None)
@@ -111,13 +96,13 @@ class TestLinkedItems:
         assert len(sp_edits) == 1
         assert sp_edits[0][1]["customfield_10028"] == 5
 
-    def test_story_points_not_overwritten(self, sync_mod, tmp_path):
+    def test_story_points_not_overwritten(self, sync_mod, tmp_path, monkeypatch):
         """Story points are not overwritten if already set on the Jira ticket."""
         write_config(tmp_path)
         write_github_data(tmp_path, [
             github_item(1, linked_jira_keys=["MTA-100"], size="\U0001f402 Medium"),
         ])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-100", status="NEW", assignee_id="acc-scott")
@@ -129,13 +114,13 @@ class TestLinkedItems:
         # No edits — already assigned and points already set
         assert len(jira.edits) == 0
 
-    def test_priority_set_on_linked_item(self, sync_mod, tmp_path):
+    def test_priority_set_on_linked_item(self, sync_mod, tmp_path, monkeypatch):
         """A linked item with a priority gets priority set on the Jira ticket."""
         write_config(tmp_path)
         write_github_data(tmp_path, [
             github_item(1, linked_jira_keys=["MTA-100"], priority="\U0001f3d4 High"),
         ])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-100", status="NEW", assignee_id=None)
@@ -147,13 +132,13 @@ class TestLinkedItems:
         assert len(priority_edits) == 1
         assert priority_edits[0][1]["priority"] == {"name": "Major"}
 
-    def test_priority_not_overwritten_when_matching(self, sync_mod, tmp_path):
+    def test_priority_not_overwritten_when_matching(self, sync_mod, tmp_path, monkeypatch):
         """Priority is not overwritten if already set to the correct value."""
         write_config(tmp_path)
         write_github_data(tmp_path, [
             github_item(1, linked_jira_keys=["MTA-100"], priority="\U0001f3d4 High"),
         ])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-100", status="NEW", assignee_id="acc-scott",
@@ -165,13 +150,13 @@ class TestLinkedItems:
         # No edits — already assigned and priority already correct
         assert len(jira.edits) == 0
 
-    def test_priority_updated_when_different(self, sync_mod, tmp_path):
+    def test_priority_updated_when_different(self, sync_mod, tmp_path, monkeypatch):
         """Priority is updated if Jira has a different value."""
         write_config(tmp_path)
         write_github_data(tmp_path, [
             github_item(1, linked_jira_keys=["MTA-100"], priority="\U0001f30b Urgent"),
         ])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-100", status="NEW", assignee_id="acc-scott",
@@ -184,11 +169,11 @@ class TestLinkedItems:
         assert len(priority_edits) == 1
         assert priority_edits[0][1]["priority"] == {"name": "Blocker"}
 
-    def test_skips_if_already_assigned(self, sync_mod, tmp_path):
+    def test_skips_if_already_assigned(self, sync_mod, tmp_path, monkeypatch):
         """No edit is made when the correct engineer is already assigned."""
         write_config(tmp_path)
         write_github_data(tmp_path, [github_item(1, linked_jira_keys=["MTA-100"])])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-100", status="NEW", assignee_id="acc-scott")
@@ -198,13 +183,13 @@ class TestLinkedItems:
 
         assert len(jira.edits) == 0
 
-    def test_fix_version_set_on_linked_item(self, sync_mod, tmp_path):
+    def test_fix_version_set_on_linked_item(self, sync_mod, tmp_path, monkeypatch):
         """A linked item with a milestone gets fixVersion set on the Jira ticket."""
         write_config(tmp_path)
         write_github_data(tmp_path, [
             github_item(1, linked_jira_keys=["MTA-100"], milestone="v0.10.0"),
         ])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-100", status="NEW", assignee_id=None)
@@ -216,13 +201,13 @@ class TestLinkedItems:
         assert len(fv_edits) == 1
         assert fv_edits[0][1]["fixVersions"] == [{"name": "MTA 8.2.0"}]
 
-    def test_fix_version_not_overwritten(self, sync_mod, tmp_path):
+    def test_fix_version_not_overwritten(self, sync_mod, tmp_path, monkeypatch):
         """fixVersions are not overwritten if already set on the Jira ticket."""
         write_config(tmp_path)
         write_github_data(tmp_path, [
             github_item(1, linked_jira_keys=["MTA-100"], milestone="v0.10.0"),
         ])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-100", status="NEW", assignee_id="acc-scott",
@@ -242,14 +227,14 @@ class TestLinkedItems:
 
 class TestStatusSync:
 
-    def test_transitions_mapped_item(self, sync_mod, tmp_path):
-        """A mapped item with a changed board status triggers a Jira transition."""
+    def test_transitions_mapped_item(self, sync_mod, tmp_path, monkeypatch):
+        """A tracked item with a changed board status triggers a Jira transition."""
         write_config(tmp_path)
         write_github_data(
             tmp_path,
             [github_item(1, board_status="\U0001f3d7 In progress")],
         )
-        write_mapping(tmp_path, mappings=[_existing_mapping(1, "MTA-200")])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[_existing_sheet_row(1, "MTA-200")])
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-200", status="New")
@@ -260,14 +245,14 @@ class TestStatusSync:
 
         assert ("MTA-200", "21") in jira.transitioned
 
-    def test_preserves_do_not_touch_bug(self, sync_mod, tmp_path):
+    def test_preserves_do_not_touch_bug(self, sync_mod, tmp_path, monkeypatch):
         """Bug tickets in POST status are never regressed."""
         write_config(tmp_path)
         write_github_data(
             tmp_path,
             [github_item(1, board_status="\U0001f3d7 In progress", suggested_jira_type="Bug")],
         )
-        write_mapping(tmp_path, mappings=[_existing_mapping(1, "MTA-200")])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[_existing_sheet_row(1, "MTA-200")])
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-200", status="POST", issue_type="Bug")
@@ -277,14 +262,14 @@ class TestStatusSync:
 
         assert len(jira.transitioned) == 0
 
-    def test_preserves_do_not_touch_story(self, sync_mod, tmp_path):
+    def test_preserves_do_not_touch_story(self, sync_mod, tmp_path, monkeypatch):
         """Story tickets in Dev Complete status are never regressed."""
         write_config(tmp_path)
         write_github_data(
             tmp_path,
             [github_item(1, board_status="\U0001f3d7 In progress")],
         )
-        write_mapping(tmp_path, mappings=[_existing_mapping(1, "MTA-200")])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[_existing_sheet_row(1, "MTA-200")])
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-200", status="Dev Complete")
@@ -294,7 +279,7 @@ class TestStatusSync:
 
         assert len(jira.transitioned) == 0
 
-    def test_merged_pr_transitions_bug_to_post(self, sync_mod, tmp_path):
+    def test_merged_pr_transitions_bug_to_post(self, sync_mod, tmp_path, monkeypatch):
         """Bug with a merged PR uses pr_merged mapping to transition to POST."""
         write_config(tmp_path)
         write_github_data(
@@ -306,7 +291,7 @@ class TestStatusSync:
                 has_merged_pr=True,
             )],
         )
-        write_mapping(tmp_path, mappings=[_existing_mapping(1, "MTA-200")])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[_existing_sheet_row(1, "MTA-200")])
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-200", status="ASSIGNED", issue_type="Bug")
@@ -317,14 +302,14 @@ class TestStatusSync:
 
         assert ("MTA-200", "31") in jira.transitioned
 
-    def test_already_in_sync_skipped(self, sync_mod, tmp_path):
+    def test_already_in_sync_skipped(self, sync_mod, tmp_path, monkeypatch):
         """No transition when Jira status already matches the target."""
         write_config(tmp_path)
         write_github_data(
             tmp_path,
             [github_item(1, board_status="\U0001f3d7 In progress")],
         )
-        write_mapping(tmp_path, mappings=[_existing_mapping(1, "MTA-200")])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[_existing_sheet_row(1, "MTA-200")])
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-200", status="In Progress")
@@ -349,7 +334,7 @@ class TestNewItems:
             tmp_path,
             [github_item(1, title="New feature request")],
         )
-        write_mapping(tmp_path)
+        sheets = SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         monkeypatch.setattr("builtins.input", lambda: "all")
@@ -365,9 +350,8 @@ class TestNewItems:
         assert "github-sync" in fields["labels"]
         assert fields["components"] == [{"name": "UI"}]
 
-        mapping = _read_mapping(tmp_path)
-        assert len(mapping["mappings"]) == 1
-        assert mapping["mappings"][0]["sync_source"] == "auto"
+        assert len(sheets.appended) == 1
+        assert sheets.appended[0][4]["sync_source"] == "auto"
 
     def test_story_points_set_on_creation(self, sync_mod, tmp_path, monkeypatch):
         """New items with a size get story points set on the created Jira ticket."""
@@ -375,7 +359,7 @@ class TestNewItems:
         write_github_data(tmp_path, [
             github_item(1, title="Sized issue", size="\U0001f402 Medium"),
         ])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         monkeypatch.setattr("builtins.input", lambda: "all")
@@ -393,7 +377,7 @@ class TestNewItems:
         write_github_data(tmp_path, [
             github_item(1, title="Urgent fix", priority="\U0001f30b Urgent"),
         ])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         monkeypatch.setattr("builtins.input", lambda: "all")
@@ -409,7 +393,7 @@ class TestNewItems:
         """Items without a priority do not get the priority field set."""
         write_config(tmp_path)
         write_github_data(tmp_path, [github_item(1)])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         monkeypatch.setattr("builtins.input", lambda: "all")
@@ -425,7 +409,7 @@ class TestNewItems:
         write_github_data(tmp_path, [
             github_item(1, priority="Unknown Priority"),
         ])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         monkeypatch.setattr("builtins.input", lambda: "all")
@@ -439,7 +423,7 @@ class TestNewItems:
         """Items without a size do not get story points set."""
         write_config(tmp_path)
         write_github_data(tmp_path, [github_item(1)])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         monkeypatch.setattr("builtins.input", lambda: "all")
@@ -455,7 +439,7 @@ class TestNewItems:
         write_github_data(tmp_path, [
             github_item(1, title="Versioned issue", milestone="v0.10.0"),
         ])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         monkeypatch.setattr("builtins.input", lambda: "all")
@@ -471,7 +455,7 @@ class TestNewItems:
         """Items without a milestone do not get fixVersions set."""
         write_config(tmp_path)
         write_github_data(tmp_path, [github_item(1)])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         monkeypatch.setattr("builtins.input", lambda: "all")
@@ -487,7 +471,7 @@ class TestNewItems:
         write_github_data(tmp_path, [
             github_item(1, milestone="v99.99.99"),
         ])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         monkeypatch.setattr("builtins.input", lambda: "all")
@@ -504,7 +488,7 @@ class TestNewItems:
             github_item(1, title="Verified issue", priority="\U0001f30b Urgent",
                         size="\U0001f402 Medium", milestone="v0.10.0"),
         ])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         monkeypatch.setattr("builtins.input", lambda: "all")
@@ -521,7 +505,7 @@ class TestNewItems:
         """Items declined by the user are not created."""
         write_config(tmp_path)
         write_github_data(tmp_path, [github_item(1), github_item(2)])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         monkeypatch.setattr("builtins.input", lambda: "none")
@@ -538,7 +522,7 @@ class TestNewItems:
             tmp_path,
             [github_item(1, title="First"), github_item(2, title="Second")],
         )
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         monkeypatch.setattr("builtins.input", lambda: "2")
@@ -558,7 +542,7 @@ class TestNewItems:
 class TestDryRun:
 
     def test_no_jira_writes(self, sync_mod, tmp_path, monkeypatch):
-        """Dry-run mode does not create tickets, assign engineers, or update mapping."""
+        """Dry-run mode does not create tickets, assign engineers, or write to sheet."""
         monkeypatch.setattr(sync_mod, "DRY_RUN", True)
         write_config(tmp_path)
         write_github_data(
@@ -568,7 +552,7 @@ class TestDryRun:
                 github_item(2, title="New item"),
             ],
         )
-        write_mapping(tmp_path)
+        sheets = SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-100", status="NEW", assignee_id=None)
@@ -578,8 +562,7 @@ class TestDryRun:
 
         assert len(jira.edits) == 0
         assert len(jira.created) == 0
-        mapping = _read_mapping(tmp_path)
-        assert len(mapping["mappings"]) == 0
+        assert len(sheets.appended) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -609,9 +592,8 @@ class TestSprintAudit:
             github_item(1, repo="konveyor/tackle2-ui",
                         board_status="\U0001f3d7 In progress"),
         ])
-        # Mapping links MTA-300 to the GitHub issue
-        write_mapping(tmp_path, mappings=[
-            _existing_mapping(1, "MTA-300", repo="konveyor/tackle2-ui"),
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-300", repo="konveyor/tackle2-ui"),
         ])
 
         jira = JiraAPIMock()
@@ -633,9 +615,8 @@ class TestSprintAudit:
             github_item(1, repo="konveyor/tackle2-ui",
                         board_status="\U0001f3d7 In progress"),
         ])
-        # Mapping links MTA-300 to the GitHub issue
-        write_mapping(tmp_path, mappings=[
-            _existing_mapping(1, "MTA-300", repo="konveyor/tackle2-ui"),
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-300", repo="konveyor/tackle2-ui"),
         ])
 
         jira = JiraAPIMock()
@@ -653,15 +634,15 @@ class TestSprintAudit:
         assert "MTA-300" in output
         assert "expected=In Progress" in output
 
-    def test_orphan_via_mapping(self, sync_mod, tmp_path, monkeypatch, capsys):
-        """Sprint issue mapped to a GH URL not on the board is reported as orphan."""
+    def test_orphan_via_sheet(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Sprint issue tracked in sheet but GH issue not on the board is reported as orphan."""
         write_config(tmp_path)
-        # Board has issue 99, but MTA-300 is mapped to issue 999 (not on board)
+        # Board has issue 99, but MTA-300 is tracked to issue 999 (not on board)
         write_github_data(tmp_path, [
             github_item(99, repo="konveyor/tackle2-hub"),
         ])
-        write_mapping(tmp_path, mappings=[
-            _existing_mapping(999, "MTA-300", repo="konveyor/tackle2-ui"),
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(999, "MTA-300", repo="konveyor/tackle2-ui"),
         ])
 
         jira = JiraAPIMock()
@@ -678,10 +659,10 @@ class TestSprintAudit:
         assert "MTA-300" in output
 
     def test_unlinked_ticket(self, sync_mod, tmp_path, monkeypatch, capsys):
-        """Sprint issue with no mapping at all is reported as unlinked."""
+        """Sprint issue with no sheet entry at all is reported as unlinked."""
         write_config(tmp_path)
         write_github_data(tmp_path, [])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         jira.add_search_result("openSprints()", [
@@ -706,7 +687,7 @@ class TestSprintAudit:
 class TestFullSync:
 
     def test_all_categories_processed(self, sync_mod, tmp_path, monkeypatch):
-        """A sync with linked, mapped, and new items processes all correctly."""
+        """A sync with linked, tracked, and new items processes all correctly."""
         write_config(tmp_path)
         write_github_data(
             tmp_path,
@@ -716,7 +697,9 @@ class TestFullSync:
                 github_item(3, title="Brand new issue"),
             ],
         )
-        write_mapping(tmp_path, mappings=[_existing_mapping(2, "MTA-200")])
+        sheets = SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(2, "MTA-200"),
+        ])
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-100", status="New", assignee_id=None)
@@ -729,13 +712,12 @@ class TestFullSync:
 
         # Linked: engineer assigned to MTA-100
         assert any(k == "MTA-100" for k, _ in jira.edits)
-        # Mapped: MTA-200 transitioned to In Progress
+        # Tracked: MTA-200 transitioned to In Progress
         assert ("MTA-200", "21") in jira.transitioned
         # New: one ticket created
         assert len(jira.created) == 1
-        # Mapping has: pre-existing (item 2) + linked (item 1) + new (item 3)
-        mapping = _read_mapping(tmp_path)
-        assert len(mapping["mappings"]) == 3
+        # Sheet appended: linked (item 1) + new (item 3), tracked (item 2) already existed
+        assert len(sheets.appended) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -751,7 +733,7 @@ class TestRemoteLinkAndSheets:
         write_github_data(tmp_path, [
             github_item(42, repo="konveyor/tackle2-ui", title="New feature"),
         ])
-        write_mapping(tmp_path)
+        SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
         monkeypatch.setattr("builtins.input", lambda: "all")
@@ -773,7 +755,6 @@ class TestRemoteLinkAndSheets:
             github_item(42, repo="konveyor/tackle2-ui", title="New feature",
                         board_status="\U0001f3d7 In progress"),
         ])
-        write_mapping(tmp_path)
 
         sheets = SheetsMock.install(sync_mod, monkeypatch)
         jira = JiraAPIMock()
@@ -800,7 +781,6 @@ class TestRemoteLinkAndSheets:
                         priority="\U0001f30b Urgent", size="\U0001f402 Medium",
                         milestone="v0.10.0"),
         ])
-        write_mapping(tmp_path)
 
         sheets = SheetsMock.install(sync_mod, monkeypatch)
         jira = JiraAPIMock()
@@ -828,12 +808,8 @@ class TestRemoteLinkAndSheets:
             github_item(1, board_status="\U0001f3d7 In progress",
                         priority="\U0001f3d4 High", size="\U0001f407 Small"),
         ])
-        write_mapping(tmp_path, mappings=[_existing_mapping(1, "MTA-200")])
-
-        sheets = SheetsMock.install(sync_mod, monkeypatch)
-        gs = sync_mod.google_sheets
-        monkeypatch.setattr(gs, "read_all_rows", lambda *a: [
-            {"github_issue_id": "tackle2-hub#1", "jira_issue_id": "MTA-200"},
+        sheets = SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
         ])
 
         jira = JiraAPIMock()
@@ -854,8 +830,6 @@ class TestRemoteLinkAndSheets:
         """Declined items get no remote link or Sheets write."""
         write_config(tmp_path)
         write_github_data(tmp_path, [github_item(1)])
-        write_mapping(tmp_path)
-
         sheets = SheetsMock.install(sync_mod, monkeypatch)
         jira = JiraAPIMock()
         monkeypatch.setattr("builtins.input", lambda: "none")
@@ -871,8 +845,6 @@ class TestRemoteLinkAndSheets:
         monkeypatch.setattr(sync_mod, "DRY_RUN", True)
         write_config(tmp_path)
         write_github_data(tmp_path, [github_item(1)])
-        write_mapping(tmp_path)
-
         sheets = SheetsMock.install(sync_mod, monkeypatch)
         jira = JiraAPIMock()
 
@@ -882,22 +854,19 @@ class TestRemoteLinkAndSheets:
         assert len(jira.remote_links) == 0
         assert len(sheets.appended) == 0
 
-    def test_sheets_not_configured(self, sync_mod, tmp_path, monkeypatch, capsys):
-        """Sync works without Google Sheets env vars configured."""
+    def test_sheets_not_configured_exits(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Sync exits with error when Google Sheets env vars are missing."""
         monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_JSON", raising=False)
         monkeypatch.delenv("GOOGLE_SHEET_ID", raising=False)
         write_config(tmp_path)
         write_github_data(tmp_path, [
             github_item(1, title="New feature"),
         ])
-        write_mapping(tmp_path)
 
-        jira = JiraAPIMock()
-        monkeypatch.setattr("builtins.input", lambda: "all")
+        with pytest.raises(SystemExit) as exc_info:
+            with patch("urllib.request.urlopen", side_effect=JiraAPIMock().handle):
+                sync_mod.main()
 
-        with patch("urllib.request.urlopen", side_effect=jira.handle):
-            sync_mod.main()
-
-        assert len(jira.created) == 1
+        assert exc_info.value.code == 1
         output = capsys.readouterr().out
-        assert "Google Sheets not configured" in output
+        assert "Google Sheets is required" in output

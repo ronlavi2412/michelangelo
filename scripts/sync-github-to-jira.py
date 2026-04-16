@@ -7,11 +7,11 @@ One-way sync: reads GitHub data from data/sync/github-project-issues.json
 tickets in the MTA project via REST API.
 
 Workflow:
-  1. Load GitHub data + mapping + config
-  2. Categorize items (linked Jira, already mapped, new)
-  3. For linked Jira items: assign engineer + add to sprint
-  4. For new items: present for user approval, create on approval
-  5. Save updated mapping
+  1. Load GitHub data + config + Google Sheet
+  2. Categorize items (tracked in sheet, linked Jira, new)
+  3. For linked Jira items: assign engineer, record in sheet
+  4. For tracked items: sync status
+  5. For new items: present for user approval, create on approval
 
 Usage:
   python3 scripts/fetch-github-project-issues.py   # Step 1: fetch GH data
@@ -39,7 +39,6 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_FILE = PROJECT_ROOT / "config.json"
 SYNC_DIR = PROJECT_ROOT / "data" / "sync"
 GH_DATA_FILE = SYNC_DIR / "github-project-issues.json"
-MAPPING_FILE = SYNC_DIR / "mapping.json"
 
 # Set from config in main()
 JIRA_BASE = ""
@@ -284,10 +283,6 @@ def load_json(path: Path) -> dict:
     return {}
 
 
-def save_json(path: Path, data: dict):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2) + "\n")
-
 
 # --- Sync Logic ---
 
@@ -316,79 +311,35 @@ def resolve_fix_version(item: dict, config: dict) -> str | None:
     return config.get("jira", {}).get("milestone_to_fix_version", {}).get(milestone)
 
 
-def find_mapping(mappings: list[dict], github_url: str) -> dict | None:
-    """Find existing mapping by GitHub URL."""
-    for m in mappings:
-        if m.get("github_url") == github_url:
-            return m
-    return None
-
-
-def search_jira_for_match(item: dict, config: dict) -> str | None:
-    """Search Jira for an existing ticket matching a GitHub issue.
-
-    Two search strategies (in order of reliability):
-    1. Summary matches our naming convention [repo#number]
-    2. github-sync label + issue number in summary
-    """
-    repo_short = item["repo"].split("/")[1]
-    number = item["number"]
-    project = config["jira"]["project"]
-
-    # Strategy 1: Search by our naming convention
-    jql = f'project = {project} AND summary ~ "[{repo_short}#{number}]"'
-    results = jira_search(jql, ["summary", "status"], max_results=1)
-    if results:
-        return results[0]["key"]
-
-    # Strategy 3: Search by github-sync label + issue number
-    jql = f'project = {project} AND labels = "github-sync" AND summary ~ "#{number}"'
-    results = jira_search(jql, ["summary", "status"], max_results=1)
-    if results:
-        return results[0]["key"]
-
-    return None
-
-
-def categorize_items(items: list[dict], mappings: list[dict], config: dict) -> dict:
-    """Categorize items into: linked, mapped, jira_match, new."""
+def categorize_items(items: list[dict], sheet_rows: list[dict], config: dict) -> dict:
+    """Categorize items into: tracked, linked, new."""
     categories = {
-        "linked": [],     # Has Jira key in GH description
-        "mapped": [],     # Already in mapping.json
-        "jira_match": [], # Found via Jira search
+        "tracked": [],    # Already in Google Sheet
+        "linked": [],     # Has Jira key in GH description (not yet tracked)
         "new": [],        # No Jira ticket found
     }
 
     for item in items:
-        github_url = item["url"]
+        repo_short = item["repo"].split("/")[1]
+        github_id = f"{repo_short}#{item['number']}"
 
-        # Category A: Has linked Jira keys from GH description
+        sheet_row = google_sheets.find_by_github_id(sheet_rows, github_id)
+        if sheet_row:
+            item["_jira_key"] = sheet_row.get("jira_issue_id", "")
+            categories["tracked"].append(item)
+            continue
+
         if item.get("linked_jira_keys"):
             categories["linked"].append(item)
             continue
 
-        # Category B: Already in mapping
-        mapping = find_mapping(mappings, github_url)
-        if mapping:
-            item["_jira_key"] = mapping["jira_key"]
-            categories["mapped"].append(item)
-            continue
-
-        # Category C: Search Jira for match
-        jira_key = search_jira_for_match(item, config)
-        if jira_key:
-            item["_jira_key"] = jira_key
-            categories["jira_match"].append(item)
-            continue
-
-        # Category D: New
         categories["new"].append(item)
 
     return categories
 
 
 def process_linked_items(items: list[dict], config: dict,
-                         mappings: list[dict], dry_run: bool) -> list[str]:
+                         sheet_rows: list[dict], dry_run: bool) -> list[str]:
     """Process items with Jira links in GH description - assign engineer + sprint."""
     actions = []
     engineers = config.get("engineers", {})
@@ -457,46 +408,31 @@ def process_linked_items(items: list[dict], config: dict,
                 else:
                     changes.append(f"would set fixVersion to {fix_version}")
 
-            # Add to mapping
-            existing = find_mapping(mappings, item["url"])
-            if not existing:
-                mappings.append({
-                    "github_url": item["url"],
-                    "github_repo": item["repo"],
-                    "github_number": item["number"],
-                    "github_title": item["title"],
-                    "jira_key": jira_key,
-                    "jira_url": f"{JIRA_BASE}/browse/{jira_key}",
-                    "created_at": datetime.now(timezone.utc).isoformat(),
-                    "last_synced": datetime.now(timezone.utc).isoformat(),
-                    "engineer": engineer_login,
-                    "sync_source": "linked",
-                })
-
-                # Record pair in Google Sheet
-                if _sheets_ws is not None and not dry_run:
-                    repo_short_link = item["repo"].split("/")[1]
-                    github_id = f"{repo_short_link}#{item['number']}"
-                    board_status = item.get("board_status", "")
-                    jira_status = issue_fields.get("status", {}).get("name", "")
-                    if not google_sheets.find_by_github_id(_sheets_rows, github_id):
-                        google_sheets.append_pair(
-                            _sheets_ws, github_id, jira_key, board_status, jira_status,
-                            github_url=item["url"], jira_url=f"{JIRA_BASE}/browse/{jira_key}",
-                            fields={
-                                "title": f"[{repo_short_link}#{item['number']}] {item['title']}",
-                                "engineer": engineer_name,
-                                "jira_type": item.get("suggested_jira_type", "Story"),
-                                "story_points": story_points if story_points is not None else "",
-                                "priority": jira_priority or "",
-                                "fix_version": fix_version or "",
-                                "sync_source": "linked",
-                                "github_labels": ", ".join(item.get("labels") or []),
-                                "github_size": item.get("size") or "",
-                                "github_priority": item.get("priority") or "",
-                                "github_milestone": item.get("milestone") or "",
-                            },
-                        )
+            # Record pair in Google Sheet
+            if not dry_run:
+                repo_short_link = item["repo"].split("/")[1]
+                github_id = f"{repo_short_link}#{item['number']}"
+                board_status = item.get("board_status", "")
+                jira_status = issue_fields.get("status", {}).get("name", "")
+                if not google_sheets.find_by_github_id(sheet_rows, github_id):
+                    google_sheets.append_pair(
+                        _sheets_ws, github_id, jira_key, board_status, jira_status,
+                        github_url=item["url"], jira_url=f"{JIRA_BASE}/browse/{jira_key}",
+                        fields={
+                            "title": f"[{repo_short_link}#{item['number']}] {item['title']}",
+                            "engineer": engineer_name,
+                            "jira_type": item.get("suggested_jira_type", "Story"),
+                            "story_points": story_points if story_points is not None else "",
+                            "priority": jira_priority or "",
+                            "fix_version": fix_version or "",
+                            "sync_source": "linked",
+                            "github_labels": ", ".join(item.get("labels") or []),
+                            "github_size": item.get("size") or "",
+                            "github_priority": item.get("priority") or "",
+                            "github_milestone": item.get("milestone") or "",
+                        },
+                    )
+                    sheet_rows.append({"github_issue_id": github_id, "jira_issue_id": jira_key})
 
             status = issue_fields.get("status", {}).get("name", "?")
             item["_jira_status"] = status
@@ -543,7 +479,7 @@ def _write_preview_md(rows: list[dict], total: int) -> None:
 
 
 def process_new_items(items: list[dict], config: dict,
-                      mappings: list[dict], dry_run: bool,
+                      sheet_rows: list[dict], dry_run: bool,
                       approve: str | None = None) -> tuple[list[str], int, int]:
     """Present new items for approval and create Jira tickets."""
     if not items:
@@ -706,26 +642,26 @@ def process_new_items(items: list[dict], config: dict,
                 jira_add_remote_link(jira_key, item["url"], link_title)
 
                 # Record pair in Google Sheet
-                if _sheets_ws is not None:
-                    github_id = f"{repo_short}#{item['number']}"
-                    board_status = item.get("board_status", "")
-                    google_sheets.append_pair(
-                        _sheets_ws, github_id, jira_key, board_status, target_jira_status,
-                        github_url=item["url"], jira_url=f"{JIRA_BASE}/browse/{jira_key}",
-                        fields={
-                            "title": summary,
-                            "engineer": eng_name,
-                            "jira_type": item["suggested_jira_type"],
-                            "story_points": story_points if story_points is not None else "",
-                            "priority": priority or "",
-                            "fix_version": fix_version or "",
-                            "sync_source": "auto",
-                            "github_labels": ", ".join(item.get("labels") or []),
-                            "github_size": item.get("size") or "",
-                            "github_priority": item.get("priority") or "",
-                            "github_milestone": item.get("milestone") or "",
-                        },
-                    )
+                github_id = f"{repo_short}#{item['number']}"
+                board_status = item.get("board_status", "")
+                google_sheets.append_pair(
+                    _sheets_ws, github_id, jira_key, board_status, target_jira_status,
+                    github_url=item["url"], jira_url=f"{JIRA_BASE}/browse/{jira_key}",
+                    fields={
+                        "title": summary,
+                        "engineer": eng_name,
+                        "jira_type": item["suggested_jira_type"],
+                        "story_points": story_points if story_points is not None else "",
+                        "priority": priority or "",
+                        "fix_version": fix_version or "",
+                        "sync_source": "auto",
+                        "github_labels": ", ".join(item.get("labels") or []),
+                        "github_size": item.get("size") or "",
+                        "github_priority": item.get("priority") or "",
+                        "github_milestone": item.get("milestone") or "",
+                    },
+                )
+                sheet_rows.append({"github_issue_id": github_id, "jira_issue_id": jira_key})
 
                 actions.append(
                     f"  {GREEN}CREATED{RESET} {jira_key} <- {repo_short}#{item['number']} ({item['suggested_jira_type']}, {eng_name})"
@@ -746,20 +682,6 @@ def process_new_items(items: list[dict], config: dict,
                         actions.append(f"  {YELLOW}VERIFY{RESET} {jira_key}: {m}")
                 else:
                     actions.append(f"  {GREEN}VERIFY{RESET} {jira_key}: all fields confirmed")
-
-                # Add to mapping
-                mappings.append({
-                    "github_url": item["url"],
-                    "github_repo": item["repo"],
-                    "github_number": item["number"],
-                    "github_title": item["title"],
-                    "jira_key": jira_key,
-                    "jira_url": f"{JIRA_BASE}/browse/{jira_key}",
-                    "created_at": datetime.now(timezone.utc).isoformat(),
-                    "last_synced": datetime.now(timezone.utc).isoformat(),
-                    "engineer": eng_login,
-                    "sync_source": "auto",
-                })
 
                 # Transition to target status if it's not the default
                 if target_jira_status != "NEW":
@@ -857,11 +779,11 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
 
 
 def process_sprint_audit(config: dict, gh_items: list[dict],
-                         mappings: list[dict]) -> list[str]:
+                         sheet_rows: list[dict]) -> list[str]:
     """Audit Jira sprint issues against GitHub board data (read-only).
 
     For each issue in the active Jira sprint:
-    1. Find the linked GitHub item via mapping.json
+    1. Find the linked GitHub item via Google Sheet
     2. Compare Jira status against what the GitHub board_status maps to
     3. Report mismatches, orphans, and unlinked tickets
     """
@@ -871,9 +793,14 @@ def process_sprint_audit(config: dict, gh_items: list[dict],
     status_map = jira_cfg.get("status_mapping", {})
 
     # Build lookup structures
-    gh_by_url: dict[str, dict] = {item["url"]: item for item in gh_items}
-    jira_key_to_gh_url: dict[str, str] = {
-        m["jira_key"]: m["github_url"] for m in mappings
+    gh_by_id: dict[str, dict] = {}
+    for item in gh_items:
+        repo_short = item["repo"].split("/")[1]
+        gh_by_id[f"{repo_short}#{item['number']}"] = item
+    jira_key_to_gh_id: dict[str, str] = {
+        row.get("jira_issue_id", ""): row.get("github_issue_id", "")
+        for row in sheet_rows
+        if row.get("jira_issue_id")
     }
 
     # Fetch current sprint issues
@@ -901,15 +828,15 @@ def process_sprint_audit(config: dict, gh_items: list[dict],
             for l in (fields_data.get("labels") or [])
         ]
 
-        # Find GitHub item via mapping
-        github_url = jira_key_to_gh_url.get(key, "")
-        gh_item = gh_by_url.get(github_url) if github_url else None
+        # Find GitHub item via sheet
+        github_id = jira_key_to_gh_id.get(key, "")
+        gh_item = gh_by_id.get(github_id) if github_id else None
 
         # Classify items with no GitHub counterpart
         if gh_item is None:
-            if github_url or "github-sync" in labels:
+            if github_id or "github-sync" in labels:
                 orphans.append((key, summary, jira_status,
-                               f"Mapped but issue not on board: {github_url or 'label only'}"))
+                               f"Tracked but issue not on board: {github_id or 'label only'}"))
             else:
                 unlinked.append((key, summary, jira_status))
             continue
@@ -995,9 +922,6 @@ def main():
         sys.exit(1)
 
     gh_data = load_json(GH_DATA_FILE)
-    mapping_data = load_json(MAPPING_FILE)
-
-    mappings = mapping_data.get("mappings", [])
     items = gh_data.get("items", [])
 
     if DRY_RUN:
@@ -1006,33 +930,33 @@ def main():
     print(f"{BOLD}=== GITHUB-TO-JIRA SYNC ==={RESET}")
     print(f"GitHub items: {len(items)} | Source: {gh_data.get('source', '?')}")
     print(f"Fetched at: {gh_data.get('fetched_at', '?')}")
-    print(f"Existing mappings: {len(mappings)}")
-    print()
 
     # Load credentials
     global _jira_creds, _sync_config, _sheets_ws, _sheets_rows
     _jira_creds = load_env_vars()
     _sync_config = config
 
-    # Load Google Sheets (optional)
+    # Load Google Sheets (required)
     sheets_creds = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "")
     sheet_id = os.environ.get("GOOGLE_SHEET_ID", "")
-    if sheets_creds and sheet_id:
-        _sheets_ws = google_sheets.load_sheet(sheet_id, sheets_creds)
-        if _sheets_ws:
-            google_sheets.ensure_header(_sheets_ws)
-            _sheets_rows = google_sheets.read_all_rows(_sheets_ws)
-            print(f"Google Sheets: loaded {len(_sheets_rows)} existing rows")
-    else:
-        print(f"{YELLOW}NOTE:{RESET} Google Sheets not configured (GOOGLE_SERVICE_ACCOUNT_JSON / GOOGLE_SHEET_ID)")
+    if not sheets_creds or not sheet_id:
+        print(f"{RED}ERROR:{RESET} Google Sheets is required. Set GOOGLE_SERVICE_ACCOUNT_JSON and GOOGLE_SHEET_ID.")
+        sys.exit(1)
+    _sheets_ws = google_sheets.load_sheet(sheet_id, sheets_creds)
+    if not _sheets_ws:
+        print(f"{RED}ERROR:{RESET} Failed to load Google Sheet. Cannot continue.")
+        sys.exit(1)
+    google_sheets.ensure_header(_sheets_ws)
+    _sheets_rows = google_sheets.read_all_rows(_sheets_ws)
+    print(f"Google Sheets: loaded {len(_sheets_rows)} tracked pairs")
+    print()
 
     # Categorize
     print(f"{BLUE}Categorizing items...{RESET}")
-    categories = categorize_items(items, mappings, config)
+    categories = categorize_items(items, _sheets_rows, config)
 
+    print(f"  Tracked (in Google Sheet): {len(categories['tracked'])}")
     print(f"  Linked (Jira key in GH description): {len(categories['linked'])}")
-    print(f"  Already mapped: {len(categories['mapped'])}")
-    print(f"  Found via Jira search: {len(categories['jira_match'])}")
     print(f"  New (no Jira ticket): {len(categories['new'])}")
     print()
 
@@ -1042,18 +966,17 @@ def main():
     if categories["linked"]:
         print(f"{BOLD}--- Processing Linked Items ---{RESET}")
         actions = process_linked_items(
-            categories["linked"], config, mappings, DRY_RUN
+            categories["linked"], config, _sheets_rows, DRY_RUN
         )
         all_actions.extend(actions)
         for a in actions:
             print(a)
         print()
 
-    # Process status sync for mapped items
-    mapped_and_matched = categories["mapped"] + categories["jira_match"]
-    if mapped_and_matched:
-        print(f"{BOLD}--- Status Sync (Mapped Items) ---{RESET}")
-        actions = process_status_sync(mapped_and_matched, config)
+    # Process status sync for tracked items
+    if categories["tracked"]:
+        print(f"{BOLD}--- Status Sync (Tracked Items) ---{RESET}")
+        actions = process_status_sync(categories["tracked"], config)
         if actions:
             all_actions.extend(actions)
             for a in actions:
@@ -1063,9 +986,9 @@ def main():
         print()
 
     # Update Google Sheet rows for all tracked items
-    if _sheets_ws is not None and not DRY_RUN:
+    if not DRY_RUN:
         engineers = config.get("engineers", {})
-        all_tracked = categories["linked"] + categories["mapped"] + categories["jira_match"]
+        all_tracked = categories["linked"] + categories["tracked"]
         updated_count = 0
         for item in all_tracked:
             repo_short = item["repo"].split("/")[1]
@@ -1085,7 +1008,6 @@ def main():
             }
             for idx, row in enumerate(_sheets_rows):
                 if row.get("github_issue_id") == github_id:
-                    # row_index is idx+2 (1-based, header is row 1)
                     google_sheets.update_pair(_sheets_ws, idx + 2, board_status, jira_status,
                                               fields=update_fields)
                     updated_count += 1
@@ -1095,7 +1017,7 @@ def main():
 
     # Sprint audit (reverse check: Jira sprint -> GitHub)
     print(f"{BOLD}--- Sprint Audit (Jira -> GitHub) ---{RESET}")
-    audit_actions = process_sprint_audit(config, items, mappings)
+    audit_actions = process_sprint_audit(config, items, _sheets_rows)
     all_actions.extend(audit_actions)
     for a in audit_actions:
         print(a)
@@ -1106,18 +1028,12 @@ def main():
     skipped_count = 0
     if categories["new"]:
         actions, created_count, skipped_count = process_new_items(
-            categories["new"], config, mappings, DRY_RUN, APPROVE
+            categories["new"], config, _sheets_rows, DRY_RUN, APPROVE
         )
         all_actions.extend(actions)
         for a in actions:
             print(a)
         print()
-
-    # Save mapping
-    if not DRY_RUN:
-        mapping_data["mappings"] = mappings
-        mapping_data["last_updated"] = datetime.now(timezone.utc).isoformat()
-        save_json(MAPPING_FILE, mapping_data)
 
     # Summary
     jira_cfg = config.get("jira", {})
@@ -1130,12 +1046,9 @@ def main():
         name = engineers.get(login, {}).get("name", login)
         print(f"    {name} ({login}): {count}")
     print(f"  Linked (assigned engineer): {len(categories['linked'])}")
-    print(f"  Mapped (status synced): {len(mapped_and_matched)}")
+    print(f"  Tracked (status synced): {len(categories['tracked'])}")
     print(f"  New tickets created: {created_count}")
     print(f"  Skipped (user declined): {skipped_count}")
-    print(f"  Total mappings: {len(mappings)}")
-    print(f"  Mapping file: {MAPPING_FILE}")
-
     print(f"  Jira board: {jira_cfg.get('board_id', 'n/a')}")
 
 

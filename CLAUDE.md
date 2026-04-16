@@ -20,18 +20,15 @@ When a new Jira ticket is created from a GitHub issue:
 
 1. Jira ticket created with: summary, description (includes GH body + source URL), assignee, priority, story points, fixVersion, labels (`github-sync`, `konveyor`), components (`UI`)
 2. Remote link added to the Jira ticket pointing to the GitHub issue
-3. Pair recorded in Google Sheet (if configured): `github_issue_id`, `jira_issue_id`, `created_at`, `updated_at`, `github_issue_status`
+3. Pair recorded in Google Sheet: `github_issue_id`, `jira_issue_id`, `created_at`, `updated_at`, `github_issue_status`
 4. Ticket transitioned from New to the target status (mapped from GH board status)
-5. Mapping saved to `data/sync/mapping.json`
 
 ### Discovery Mechanisms
 
 How the sync detects whether a GitHub issue already has a Jira ticket:
 
-1. **Jira keys in GH issue body** - `extract_jira_keys` scans for patterns like `MTA-1234` or Jira URLs
-2. **mapping.json** - Persistent local mapping from previous sync runs
-3. **Jira search by summary** - Matches the `[repo#number]` naming convention
-4. **Jira search by label** - Matches `github-sync` label + issue number
+1. **Google Sheet** - Reads all tracked pairs at startup; if `github_issue_id` matches, the item is already tracked
+2. **Jira keys in GH issue body** - `extract_jira_keys` scans for patterns like `MTA-1234` or Jira URLs (for items not yet in the sheet)
 
 ### Disabled Features
 
@@ -42,8 +39,7 @@ How the sync detects whether a GitHub issue already has a Jira ticket:
 
 - `config.json` - Engineers, repos, Jira project, status mapping (all configurable, no code changes needed)
 - Environment variables - `GITHUB_PAT`, `ATLASSIAN_OAUTH_TOKEN`, `JIRA_EMAIL` (set before launch)
-- Google Sheets (optional) - `GOOGLE_SERVICE_ACCOUNT_JSON` (path to service account key), `GOOGLE_SHEET_ID` (spreadsheet ID from URL)
-- `data/sync/mapping.json` - Persistent GitHub->Jira mapping (auto-maintained)
+- Google Sheets (required) - `GOOGLE_SERVICE_ACCOUNT_JSON` (path to service account key), `GOOGLE_SHEET_ID` (spreadsheet ID from URL)
 
 ## Status Mapping
 

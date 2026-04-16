@@ -264,16 +264,6 @@ def write_github_data(tmp_path, items):
     (sync_dir / "github-project-issues.json").write_text(json.dumps(data))
 
 
-def write_mapping(tmp_path, mappings=None):
-    """Write data/sync/mapping.json. Returns the initial data dict."""
-    data = {
-        "mappings": mappings or [],
-        "last_updated": "2026-04-14T10:00:00+00:00",
-    }
-    sync_dir = tmp_path / "data" / "sync"
-    sync_dir.mkdir(parents=True, exist_ok=True)
-    (sync_dir / "mapping.json").write_text(json.dumps(data))
-
 
 def github_item(number, repo="konveyor/tackle2-hub", assignee="alice-dev", **kw):
     """Build a GitHub item dict (as produced by the fetch script)."""
@@ -317,19 +307,24 @@ class SheetsMock:
     def __init__(self):
         self.appended: list[tuple] = []   # (github_id, jira_key, status, jira_status, fields)
         self.updated: list[tuple] = []    # (row_index, status, jira_status, fields)
+        self.initial_rows: list[dict] = []
 
     @classmethod
-    def install(cls, sync_mod, monkeypatch):
+    def install(cls, sync_mod, monkeypatch, initial_rows=None):
         """Patch google_sheets functions on the sync module and set env vars."""
         mock = cls()
+        mock.initial_rows = list(initial_rows or [])
         monkeypatch.setenv("GOOGLE_SERVICE_ACCOUNT_JSON", "/fake/creds.json")
         monkeypatch.setenv("GOOGLE_SHEET_ID", "fake-sheet-id")
 
         gs = sync_mod.google_sheets
         monkeypatch.setattr(gs, "load_sheet", lambda *a: "mock_worksheet")
         monkeypatch.setattr(gs, "ensure_header", lambda *a: None)
-        monkeypatch.setattr(gs, "read_all_rows", lambda *a: [])
-        monkeypatch.setattr(gs, "find_by_github_id", lambda rows, gid: None)
+        monkeypatch.setattr(gs, "read_all_rows", lambda *a: list(mock.initial_rows))
+        monkeypatch.setattr(
+            gs, "find_by_github_id",
+            lambda rows, gid: next((r for r in rows if r.get("github_issue_id") == gid), None),
+        )
         monkeypatch.setattr(
             gs, "append_pair",
             lambda ws, gid, jkey, status, jira_status="", github_url="", jira_url="", fields=None: mock.appended.append((gid, jkey, status, jira_status, fields)) or True,
