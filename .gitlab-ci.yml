@@ -1,6 +1,7 @@
 stages:
   - lint
   - test
+  - sync
 
 lint:
   stage: lint
@@ -17,3 +18,20 @@ test:
     - pip install pytest
   script:
     - python -m pytest tests/ -v
+
+sync:
+  stage: sync
+  image: python:3.12-slim
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web"
+      when: manual
+  before_script:
+    - pip install gspread google-auth
+    - echo "$GOOGLE_SA_KEY_JSON" > /tmp/gsa-key.json
+    - export GOOGLE_SERVICE_ACCOUNT_JSON=/tmp/gsa-key.json
+  script:
+    - python3 scripts/fetch-github-project-issues.py
+    - python3 scripts/sync-github-to-jira.py --approve "${APPROVE_MODE:-all}"
+  after_script:
+    - rm -f /tmp/gsa-key.json
