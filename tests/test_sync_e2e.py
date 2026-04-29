@@ -870,3 +870,234 @@ class TestRemoteLinkAndSheets:
         assert exc_info.value.code == 1
         output = capsys.readouterr().out
         assert "Google Sheets is required" in output
+
+
+# ---------------------------------------------------------------------------
+# Field audit
+# ---------------------------------------------------------------------------
+
+
+class TestFieldAudit:
+
+    def test_all_fields_in_sync(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """No DRIFT lines when all Jira fields match GitHub-derived values."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress",
+                        priority="\U0001f3d4 High", size="\U0001f407 Small",
+                        milestone="v0.10.0"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress", assignee_id="acc-scott",
+                       priority="Major", story_points=5,
+                       fix_versions=["MTA 8.2.0"],
+                       labels=["github-sync", "konveyor"],
+                       components=["UI"])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        output = capsys.readouterr().out
+        assert "DRIFT" not in output
+        assert "Field audit:" in output
+        assert "0 with drift" in output
+
+    def test_assignee_drift(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Detects when Jira assignee differs from GitHub engineer."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress",
+                       assignee_id="acc-radek",
+                       labels=["github-sync", "konveyor"],
+                       components=["UI"])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        output = capsys.readouterr().out
+        assert "DRIFT" in output
+        assert "assignee" in output
+        assert "Alice Developer" in output
+
+    def test_priority_drift(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Detects when Jira priority differs from GitHub priority mapping."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress",
+                        priority="\U0001f3d4 High"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress",
+                       priority="Minor",
+                       labels=["github-sync", "konveyor"],
+                       components=["UI"])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        output = capsys.readouterr().out
+        assert "DRIFT" in output
+        assert "priority" in output
+        assert "Major" in output
+
+    def test_story_points_drift(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Detects when Jira story points differ from GitHub size mapping."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress",
+                        size="\U0001f402 Medium"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress",
+                       story_points=3,
+                       labels=["github-sync", "konveyor"],
+                       components=["UI"])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        output = capsys.readouterr().out
+        assert "DRIFT" in output
+        assert "story_points" in output
+        assert "expected 8" in output
+
+    def test_fix_version_drift(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Detects when Jira fixVersion doesn't match GitHub milestone mapping."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress",
+                        milestone="v0.10.0"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress",
+                       fix_versions=["MTA 7.0.0"],
+                       labels=["github-sync", "konveyor"],
+                       components=["UI"])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        output = capsys.readouterr().out
+        assert "DRIFT" in output
+        assert "fixVersion" in output
+        assert "MTA 8.2.0" in output
+
+    def test_labels_drift(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Detects when expected labels are missing from Jira."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress",
+                       labels=["github-sync"],
+                       components=["UI"])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        output = capsys.readouterr().out
+        assert "DRIFT" in output
+        assert "labels" in output
+        assert "konveyor" in output
+
+    def test_components_drift(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Detects when expected components are missing from Jira."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress",
+                       labels=["github-sync", "konveyor"],
+                       components=[])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        output = capsys.readouterr().out
+        assert "DRIFT" in output
+        assert "components" in output
+        assert "UI" in output
+
+    def test_no_false_positive_when_github_fields_absent(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """No drift reported for priority/size/milestone when GitHub has none."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress",
+                       priority="Major", story_points=5,
+                       fix_versions=["MTA 8.2.0"],
+                       labels=["github-sync", "konveyor"],
+                       components=["UI"])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        output = capsys.readouterr().out
+        assert "priority" not in output or "DRIFT" not in output.split("priority")[0][-50:]
+        assert "story_points" not in output.split("Field Audit")[1] if "Field Audit" in output else True
+        assert "fixVersion" not in output.split("Field Audit")[1] if "Field Audit" in output else True
+
+    def test_multiple_drifts_on_same_item(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Multiple field mismatches on one item produce multiple DRIFT lines."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress",
+                        priority="\U0001f3d4 High", size="\U0001f407 Small",
+                        milestone="v0.10.0"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress",
+                       assignee_id="acc-radek",
+                       priority="Minor", story_points=99,
+                       fix_versions=[],
+                       labels=[], components=[])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        output = capsys.readouterr().out
+        drift_lines = [l for l in output.splitlines() if "DRIFT" in l]
+        assert len(drift_lines) >= 4

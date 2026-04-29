@@ -742,12 +742,17 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
         if not target_jira_status:
             continue
 
-        # Get current Jira status
-        issue = jira_get_issue(jira_key, ["status", "issuetype"])
+        # Get current Jira status + fields for audit
+        sp_field = config.get("jira", {}).get("story_points_field", "customfield_10028")
+        issue = jira_get_issue(jira_key, [
+            "status", "issuetype", "assignee", "priority",
+            "labels", "components", "fixVersions", sp_field,
+        ])
         if not issue:
             continue
 
-        current_status = issue.get("fields", {}).get("status", {}).get("name", "")
+        item["_jira_fields"] = issue.get("fields", {})
+        current_status = item["_jira_fields"].get("status", {}).get("name", "")
         item["_jira_status"] = current_status
         if current_status == target_jira_status:
             continue  # Already in sync
@@ -776,6 +781,98 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
             )
 
     return actions
+
+
+def audit_tracked_fields(items: list[dict], config: dict) -> tuple[list[str], int, int]:
+    """Audit Jira fields on tracked items against GitHub-derived expected values.
+
+    Returns (action_lines, items_with_drift, total_mismatches).
+    """
+    actions = []
+    engineers = config.get("engineers", {})
+    jira_cfg = config.get("jira", {})
+    sp_field = jira_cfg.get("story_points_field", "customfield_10028")
+    expected_labels = {"github-sync", "konveyor"}
+    expected_components = set(jira_cfg.get("components", []))
+    drift_items = 0
+    total_mismatches = 0
+
+    account_id_to_name = {}
+    for info in engineers.values():
+        if "jira_account_id" in info:
+            account_id_to_name[info["jira_account_id"]] = info.get("name", info["jira_account_id"])
+
+    for item in items:
+        jira_key = item.get("_jira_key")
+        if not jira_key:
+            continue
+
+        jira_fields = item.get("_jira_fields")
+        if jira_fields is None:
+            issue = jira_get_issue(jira_key, [
+                "assignee", "priority", "labels", "components", "fixVersions", sp_field,
+            ])
+            if not issue:
+                continue
+            jira_fields = issue.get("fields", {})
+
+        mismatches = []
+
+        eng_login = item["assignees"][0] if item.get("assignees") else None
+        eng_info = engineers.get(eng_login, {})
+        expected_assignee = eng_info.get("jira_account_id")
+        if expected_assignee:
+            actual_assignee = (jira_fields.get("assignee") or {}).get("accountId")
+            if actual_assignee != expected_assignee:
+                expected_name = eng_info.get("name", expected_assignee)
+                actual_name = account_id_to_name.get(actual_assignee, "unassigned")
+                mismatches.append(f"assignee: expected {expected_name}, got {actual_name}")
+
+        expected_priority = resolve_priority(item, config)
+        if expected_priority:
+            actual_priority = (jira_fields.get("priority") or {}).get("name")
+            if actual_priority != expected_priority:
+                mismatches.append(f"priority: expected {expected_priority}, got {actual_priority}")
+
+        expected_sp = resolve_story_points(item, config)
+        if expected_sp is not None:
+            actual_sp = jira_fields.get(sp_field)
+            if actual_sp is not None:
+                actual_sp = int(actual_sp)
+            if actual_sp != expected_sp:
+                mismatches.append(f"story_points: expected {expected_sp}, got {actual_sp}")
+
+        expected_fv = resolve_fix_version(item, config)
+        if expected_fv:
+            actual_versions = [v.get("name") for v in (jira_fields.get("fixVersions") or [])]
+            if expected_fv not in actual_versions:
+                mismatches.append(f"fixVersion: expected {expected_fv}, got {actual_versions}")
+
+        actual_labels = {
+            l.get("name", "") if isinstance(l, dict) else l
+            for l in (jira_fields.get("labels") or [])
+        }
+        if not expected_labels.issubset(actual_labels):
+            missing = expected_labels - actual_labels
+            mismatches.append(f"labels: missing {missing}")
+
+        actual_components = {c.get("name") for c in (jira_fields.get("components") or [])}
+        if expected_components and not expected_components.issubset(actual_components):
+            missing = expected_components - actual_components
+            mismatches.append(f"components: missing {missing}")
+
+        if mismatches:
+            drift_items += 1
+            total_mismatches += len(mismatches)
+            for m in mismatches:
+                actions.append(f"  {YELLOW}DRIFT{RESET} {jira_key}: {m}")
+
+    in_sync = len([i for i in items if i.get("_jira_key")]) - drift_items
+    actions.append(
+        f"  Field audit: {in_sync} in-sync, {drift_items} with drift"
+        + (f" ({total_mismatches} fields)" if drift_items else "")
+    )
+    return actions, drift_items, total_mismatches
 
 
 def process_sprint_audit(config: dict, gh_items: list[dict],
@@ -985,6 +1082,16 @@ def main():
             print(f"  {GREEN}All statuses in sync{RESET}")
         print()
 
+    # Field audit for tracked items
+    drift_count = 0
+    if categories["tracked"]:
+        print(f"{BOLD}--- Field Audit (Tracked Items) ---{RESET}")
+        audit_actions, drift_count, _ = audit_tracked_fields(categories["tracked"], config)
+        all_actions.extend(audit_actions)
+        for a in audit_actions:
+            print(a)
+        print()
+
     # Update Google Sheet rows for all tracked items
     if not DRY_RUN:
         engineers = config.get("engineers", {})
@@ -1049,6 +1156,8 @@ def main():
     print(f"  Tracked (status synced): {len(categories['tracked'])}")
     print(f"  New tickets created: {created_count}")
     print(f"  Skipped (user declined): {skipped_count}")
+    if drift_count:
+        print(f"  Field drift detected: {drift_count} items")
     print(f"  Jira board: {jira_cfg.get('board_id', 'n/a')}")
 
 

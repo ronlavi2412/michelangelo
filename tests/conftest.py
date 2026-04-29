@@ -74,7 +74,7 @@ class JiraAPIMock:
 
     def add_issue(self, key, status, assignee_id=None, issue_type="Story",
                   github_url=None, labels=None, priority=None,
-                  fix_versions=None):
+                  fix_versions=None, components=None, story_points=None):
         self.issues[key] = {
             "key": key,
             "id": str(abs(hash(key))),
@@ -85,10 +85,11 @@ class JiraAPIMock:
                 "assignee": {"accountId": assignee_id} if assignee_id else None,
                 "priority": {"name": priority} if priority else None,
                 "customfield_10020": None,
-                "customfield_10028": None,
+                "customfield_10028": story_points,
                 "customfield_10747": github_url,
                 "labels": [{"name": l} for l in (labels or [])],
                 "fixVersions": [{"name": v} for v in (fix_versions or [])],
+                "components": [{"name": c} for c in (components or [])],
             },
         }
 
