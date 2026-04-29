@@ -1142,6 +1142,10 @@ def main():
             print(a)
         print()
 
+    # Sort sheet after all modifications (tracked updates + new items)
+    if not DRY_RUN and _sheets_ws:
+        google_sheets.sort_by_updated_at(_sheets_ws)
+
     # Summary
     jira_cfg = config.get("jira", {})
     engineers = config.get("engineers", {})

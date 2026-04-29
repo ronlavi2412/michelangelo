@@ -718,6 +718,24 @@ class TestFullSync:
         assert len(jira.created) == 1
         # Sheet appended: linked (item 1) + new (item 3), tracked (item 2) already existed
         assert len(sheets.appended) == 2
+        # Sheet sorted by updated_at after updates
+        assert sheets.sorted
+
+    def test_sheet_sorted_after_sync(self, sync_mod, tmp_path, monkeypatch):
+        """After syncing tracked items, the sheet is sorted by updated_at descending."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(1, board_status="✅ Done")])
+        sheets = SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-100"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="Closed")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert sheets.sorted
 
 
 # ---------------------------------------------------------------------------

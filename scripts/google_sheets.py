@@ -133,6 +133,15 @@ def update_pair(worksheet: gspread.Worksheet, row_index: int,
         return False
 
 
+def sort_by_updated_at(worksheet: gspread.Worksheet) -> None:
+    """Sort sheet by updated_at descending so recently updated rows appear first."""
+    try:
+        worksheet.sort((_col("updated_at"), "des"))
+        print("  Google Sheets: sorted by updated_at (newest first)")
+    except Exception as e:
+        print(f"\033[93mWARN:\033[0m Google Sheets: failed to sort: {e}")
+
+
 def ensure_header(worksheet: gspread.Worksheet) -> None:
     """Ensure the header row exists. If columns were reordered, migrates existing data."""
     try:

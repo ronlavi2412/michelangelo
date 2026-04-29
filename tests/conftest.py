@@ -334,4 +334,8 @@ class SheetsMock:
             gs, "update_pair",
             lambda ws, idx, status, jira_status="", fields=None: mock.updated.append((idx, status, jira_status, fields)) or True,
         )
+        mock.sorted = False
+        def _track_sort(ws):
+            mock.sorted = True
+        monkeypatch.setattr(gs, "sort_by_updated_at", _track_sort)
         return mock
