@@ -45,6 +45,8 @@ JIRA_BASE = ""
 JIRA_API = ""
 JIRA_AGILE_API = ""
 
+_github_pat: str = ""
+
 DRY_RUN = "--dry-run" in sys.argv
 
 APPROVE = None
@@ -89,6 +91,23 @@ def load_env_vars() -> dict:
         sys.exit(1)
 
     return {"token": token, "email": email}
+
+
+def github_request(url: str) -> dict | None:
+    """Make an authenticated GitHub REST API request. Returns None on 404."""
+    headers = {
+        "Authorization": f"bearer {_github_pat}",
+        "Accept": "application/vnd.github.v3+json",
+    }
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        body_text = e.read().decode() if e.fp else ""
+        raise RuntimeError(f"GitHub API {e.code} GET {url}: {body_text[:300]}") from e
 
 
 def jira_request(
@@ -311,6 +330,16 @@ def resolve_fix_version(item: dict, config: dict) -> str | None:
     return config.get("jira", {}).get("milestone_to_fix_version", {}).get(milestone)
 
 
+def extract_jira_sprint(item: dict, config: dict) -> str:
+    """Extract the active Jira sprint name from fetched issue fields."""
+    sprint_field = config.get("jira", {}).get("sprint_field", "customfield_10020")
+    if "_jira_sprint" in item:
+        return item["_jira_sprint"]
+    jira_fields = item.get("_jira_fields", {})
+    sprints = jira_fields.get(sprint_field) or []
+    return sprints[-1].get("name", "") if sprints else ""
+
+
 def categorize_items(items: list[dict], sheet_rows: list[dict], config: dict) -> dict:
     """Categorize items into: tracked, linked, new."""
     categories = {
@@ -357,6 +386,11 @@ def process_linked_items(items: list[dict], config: dict,
             issue_fields = issue.get("fields", {})
             current_assignee = issue_fields.get("assignee")
             current_assignee_id = current_assignee.get("accountId") if current_assignee else None
+
+            sprint_field = jira_cfg.get("sprint_field", "customfield_10020")
+            jira_sprints = issue_fields.get(sprint_field) or []
+            jira_sprint_name = jira_sprints[-1].get("name", "") if jira_sprints else ""
+            item["_jira_sprint"] = jira_sprint_name
 
             # Determine the engineer to assign
             engineer_login = item["assignees"][0] if item["assignees"] else None
@@ -430,6 +464,8 @@ def process_linked_items(items: list[dict], config: dict,
                             "github_size": item.get("size") or "",
                             "github_priority": item.get("priority") or "",
                             "github_milestone": item.get("milestone") or "",
+                            "github_sprint": item.get("sprint") or "",
+                            "jira_sprint": jira_sprint_name,
                         },
                     )
                     sheet_rows.append({"github_issue_id": github_id, "jira_issue_id": jira_key})
@@ -659,6 +695,8 @@ def process_new_items(items: list[dict], config: dict,
                         "github_size": item.get("size") or "",
                         "github_priority": item.get("priority") or "",
                         "github_milestone": item.get("milestone") or "",
+                        "github_sprint": item.get("sprint") or "",
+                        "jira_sprint": "",
                     },
                 )
                 sheet_rows.append({"github_issue_id": github_id, "jira_issue_id": jira_key})
@@ -744,9 +782,10 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
 
         # Get current Jira status + fields for audit
         sp_field = config.get("jira", {}).get("story_points_field", "customfield_10028")
+        sprint_field = config.get("jira", {}).get("sprint_field", "customfield_10020")
         issue = jira_get_issue(jira_key, [
             "status", "issuetype", "assignee", "priority",
-            "labels", "components", "fixVersions", sp_field,
+            "labels", "components", "fixVersions", sp_field, sprint_field,
         ])
         if not issue:
             continue
@@ -780,6 +819,96 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
                 f"  {YELLOW}SKIP{RESET} {jira_key}: no transition from '{current_status}' to '{target_jira_status}'"
             )
 
+    return actions
+
+
+def process_orphan_closure(
+    gh_items: list[dict],
+    sheet_rows: list[dict],
+    config: dict,
+    dry_run: bool,
+) -> list[str]:
+    """Close Jira tickets for GitHub issues that are closed and off the board."""
+    actions = []
+
+    board_ids: set[str] = set()
+    for item in gh_items:
+        repo_short = item["repo"].split("/")[1]
+        board_ids.add(f"{repo_short}#{item['number']}")
+
+    repos = config.get("github", {}).get("repos", [])
+    short_to_full: dict[str, str] = {}
+    for r in repos:
+        short_to_full[r.split("/")[1]] = r
+
+    orphans = []
+    for row in sheet_rows:
+        gid = row.get("github_issue_id", "")
+        jira_key = row.get("jira_issue_id", "")
+        if gid and jira_key and gid not in board_ids:
+            orphans.append(row)
+
+    if not orphans:
+        return actions
+
+    closed_count = 0
+    for row in orphans:
+        gid = row["github_issue_id"]
+        jira_key = row["jira_issue_id"]
+        parts = gid.split("#")
+        if len(parts) != 2:
+            continue
+        repo_short, number = parts[0], parts[1]
+        full_repo = short_to_full.get(repo_short)
+        if not full_repo:
+            continue
+
+        gh_issue = github_request(f"https://api.github.com/repos/{full_repo}/issues/{number}")
+        if not gh_issue or gh_issue.get("state") != "closed":
+            continue
+
+        issue = jira_get_issue(jira_key, ["status", "issuetype"])
+        if not issue:
+            continue
+        current_status = issue.get("fields", {}).get("status", {}).get("name", "")
+
+        if current_status == "Closed":
+            if not dry_run:
+                for idx, sr in enumerate(sheet_rows):
+                    if sr.get("github_issue_id") == gid:
+                        google_sheets.update_pair(_sheets_ws, idx + 2, "closed", "Closed")
+                        break
+            actions.append(
+                f"  {GREEN}ALREADY{RESET} {jira_key}: already Closed ({gid})"
+            )
+            closed_count += 1
+            continue
+
+        transitions = jira_get_transitions(jira_key)
+        matching = [t for t in transitions if t["to"]["name"] == "Closed"]
+        if not matching:
+            actions.append(
+                f"  {YELLOW}SKIP{RESET} {jira_key}: no transition to Closed from '{current_status}' ({gid})"
+            )
+            continue
+
+        if dry_run:
+            actions.append(
+                f"  {GREEN}WOULD CLOSE{RESET} {jira_key}: {current_status} -> Closed ({gid})"
+            )
+        else:
+            ok = jira_transition(jira_key, matching[0]["id"])
+            if ok:
+                for idx, sr in enumerate(sheet_rows):
+                    if sr.get("github_issue_id") == gid:
+                        google_sheets.update_pair(_sheets_ws, idx + 2, "closed", "Closed")
+                        break
+                actions.append(
+                    f"  {GREEN}CLOSED{RESET} {jira_key}: {current_status} -> Closed ({gid})"
+                )
+        closed_count += 1
+
+    actions.append(f"  Orphan closure: {closed_count} closed, {len(orphans) - closed_count} skipped")
     return actions
 
 
@@ -1092,6 +1221,26 @@ def main():
             print(a)
         print()
 
+    # Close orphaned items (tracked in sheet but off the board and closed on GitHub)
+    orphan_closed = 0
+    github_pat = os.environ.get("GITHUB_PAT", "")
+    if github_pat:
+        global _github_pat
+        _github_pat = github_pat
+        print(f"{BOLD}--- Orphan Closure (Closed Issues Off Board) ---{RESET}")
+        orphan_actions = process_orphan_closure(items, _sheets_rows, config, DRY_RUN)
+        if orphan_actions:
+            all_actions.extend(orphan_actions)
+            for a in orphan_actions:
+                print(a)
+            orphan_closed = sum(1 for a in orphan_actions if "CLOSED" in a or "ALREADY" in a)
+        else:
+            print(f"  {GREEN}No orphans to close{RESET}")
+        print()
+    else:
+        print(f"  {YELLOW}SKIP{RESET} Orphan closure: GITHUB_PAT not set")
+        print()
+
     # Update Google Sheet rows for all tracked items
     if not DRY_RUN:
         engineers = config.get("engineers", {})
@@ -1112,6 +1261,8 @@ def main():
                 "github_size": item.get("size") or "",
                 "github_priority": item.get("priority") or "",
                 "github_milestone": item.get("milestone") or "",
+                "github_sprint": item.get("sprint") or "",
+                "jira_sprint": extract_jira_sprint(item, config),
             }
             for idx, row in enumerate(_sheets_rows):
                 if row.get("github_issue_id") == github_id:
@@ -1162,6 +1313,8 @@ def main():
     print(f"  Skipped (user declined): {skipped_count}")
     if drift_count:
         print(f"  Field drift detected: {drift_count} items")
+    if orphan_closed:
+        print(f"  Orphans closed: {orphan_closed}")
     print(f"  Jira board: {jira_cfg.get('board_id', 'n/a')}")
 
 

@@ -680,6 +680,137 @@ class TestSprintAudit:
 
 
 # ---------------------------------------------------------------------------
+# Orphan closure (closed GH issues off the board)
+# ---------------------------------------------------------------------------
+
+
+class TestOrphanClosure:
+
+    def test_closes_jira_for_closed_github_issue(self, sync_mod, tmp_path, monkeypatch):
+        """Orphan with closed GitHub issue gets Jira transitioned to Closed and sheet updated."""
+        monkeypatch.setenv("GITHUB_PAT", "test-gh-pat")
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(99)])
+        sheets = SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200", repo="konveyor/tackle2-ui"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress")
+        jira.add_transitions("MTA-200", [{"id": "99", "to": "Closed"}])
+        jira.add_github_issue("konveyor/tackle2-ui", 1, state="closed")
+        monkeypatch.setattr("builtins.input", lambda: "none")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert ("MTA-200", "99") in jira.transitioned
+        assert any(s == "closed" and js == "Closed"
+                    for _, s, js, _ in sheets.updated)
+
+    def test_skips_open_github_issue(self, sync_mod, tmp_path, monkeypatch):
+        """Orphan with still-open GitHub issue is NOT closed."""
+        monkeypatch.setenv("GITHUB_PAT", "test-gh-pat")
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(99)])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200", repo="konveyor/tackle2-ui"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress")
+        jira.add_github_issue("konveyor/tackle2-ui", 1, state="open")
+        monkeypatch.setattr("builtins.input", lambda: "none")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.transitioned) == 0
+
+    def test_skips_already_closed_jira(self, sync_mod, tmp_path, monkeypatch):
+        """Orphan with Jira already Closed skips transition but updates sheet."""
+        monkeypatch.setenv("GITHUB_PAT", "test-gh-pat")
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(99)])
+        sheets = SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200", repo="konveyor/tackle2-ui"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="Closed")
+        jira.add_github_issue("konveyor/tackle2-ui", 1, state="closed")
+        monkeypatch.setattr("builtins.input", lambda: "none")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.transitioned) == 0
+        assert any(s == "closed" and js == "Closed"
+                    for _, s, js, _ in sheets.updated)
+
+    def test_dry_run_no_changes(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Dry-run mode reports orphan closure but does not transition or update sheet."""
+        monkeypatch.setenv("GITHUB_PAT", "test-gh-pat")
+        monkeypatch.setattr(sync_mod, "DRY_RUN", True)
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(99)])
+        sheets = SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200", repo="konveyor/tackle2-ui"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress")
+        jira.add_transitions("MTA-200", [{"id": "99", "to": "Closed"}])
+        jira.add_github_issue("konveyor/tackle2-ui", 1, state="closed")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.transitioned) == 0
+        assert len(sheets.updated) == 0
+        output = capsys.readouterr().out
+        assert "WOULD CLOSE" in output
+
+    def test_skipped_without_github_pat(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Orphan closure is skipped entirely when GITHUB_PAT is not set."""
+        monkeypatch.delenv("GITHUB_PAT", raising=False)
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(99)])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200", repo="konveyor/tackle2-ui"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress")
+        monkeypatch.setattr("builtins.input", lambda: "none")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.transitioned) == 0
+        output = capsys.readouterr().out
+        assert "GITHUB_PAT" in output
+
+    def test_github_404_skips_orphan(self, sync_mod, tmp_path, monkeypatch):
+        """When GitHub API returns 404 for an orphan issue, it is skipped."""
+        monkeypatch.setenv("GITHUB_PAT", "test-gh-pat")
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(99)])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200", repo="konveyor/tackle2-ui"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress")
+        monkeypatch.setattr("builtins.input", lambda: "none")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.transitioned) == 0
+
+
+# ---------------------------------------------------------------------------
 # Full sync (all categories together)
 # ---------------------------------------------------------------------------
 
@@ -1119,3 +1250,93 @@ class TestFieldAudit:
         output = capsys.readouterr().out
         drift_lines = [l for l in output.splitlines() if "DRIFT" in l]
         assert len(drift_lines) >= 4
+
+
+# ---------------------------------------------------------------------------
+# Sprint columns
+# ---------------------------------------------------------------------------
+
+
+class TestSprintColumns:
+
+    def test_sprint_fields_on_linked_item(self, sync_mod, tmp_path, monkeypatch):
+        """Linked item writes both github_sprint and jira_sprint to the sheet."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, linked_jira_keys=["MTA-100"], sprint="Sprint 17"),
+        ])
+        sheets = SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-scott",
+                       sprint_names=["Sprint 16", "Sprint 17"])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(sheets.appended) == 1
+        fields = sheets.appended[0][4]
+        assert fields["github_sprint"] == "Sprint 17"
+        assert fields["jira_sprint"] == "Sprint 17"
+
+    def test_sprint_fields_on_new_item(self, sync_mod, tmp_path, monkeypatch):
+        """New items pass github_sprint and empty jira_sprint to the sheet."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, sprint="Sprint 18"),
+        ])
+        sheets = SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(sheets.appended) == 1
+        fields = sheets.appended[0][4]
+        assert fields["github_sprint"] == "Sprint 18"
+        assert fields["jira_sprint"] == ""
+
+    def test_sprint_fields_in_bulk_update(self, sync_mod, tmp_path, monkeypatch):
+        """Bulk update for tracked items includes both sprint fields."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress", sprint="Sprint 19"),
+        ])
+        sheets = SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress",
+                       sprint_names=["Sprint 19"])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(sheets.updated) == 1
+        _, _, _, update_fields = sheets.updated[0]
+        assert update_fields["github_sprint"] == "Sprint 19"
+        assert update_fields["jira_sprint"] == "Sprint 19"
+
+    def test_sprint_fields_empty_when_absent(self, sync_mod, tmp_path, monkeypatch):
+        """Sprint fields default to empty strings when no sprint data exists."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress"),
+        ])
+        sheets = SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(sheets.updated) == 1
+        _, _, _, update_fields = sheets.updated[0]
+        assert update_fields["github_sprint"] == ""
+        assert update_fields["jira_sprint"] == ""

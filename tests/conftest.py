@@ -70,11 +70,14 @@ class JiraAPIMock:
         self.edits: list[tuple[str, dict]] = []
         self.transitioned: list[tuple[str, str]] = []
         self.remote_links: list[tuple[str, dict]] = []
+        self.github_issues: dict[str, dict] = {}
         self._next_id = 500
 
     def add_issue(self, key, status, assignee_id=None, issue_type="Story",
                   github_url=None, labels=None, priority=None,
-                  fix_versions=None, components=None, story_points=None):
+                  fix_versions=None, components=None, story_points=None,
+                  sprint_names=None):
+        sprints = [{"name": s, "id": str(i), "state": "active"} for i, s in enumerate(sprint_names or [])]
         self.issues[key] = {
             "key": key,
             "id": str(abs(hash(key))),
@@ -84,7 +87,7 @@ class JiraAPIMock:
                 "issuetype": {"name": issue_type},
                 "assignee": {"accountId": assignee_id} if assignee_id else None,
                 "priority": {"name": priority} if priority else None,
-                "customfield_10020": None,
+                "customfield_10020": sprints if sprints else None,
                 "customfield_10028": story_points,
                 "customfield_10747": github_url,
                 "labels": [{"name": l} for l in (labels or [])],
@@ -100,6 +103,14 @@ class JiraAPIMock:
             for t in transitions
         ]
 
+    def add_github_issue(self, repo: str, number: int, state: str = "closed"):
+        """Register a GitHub issue for REST API simulation."""
+        self.github_issues[f"{repo}#{number}"] = {
+            "number": number,
+            "state": state,
+            "title": f"Test GH issue {number}",
+        }
+
     def add_search_result(self, jql_substring, issues):
         """Return *issues* when any JQL query contains *jql_substring*."""
         self.search_results[jql_substring] = issues
@@ -108,6 +119,10 @@ class JiraAPIMock:
 
     def handle(self, req, **kwargs):
         url = req.full_url
+
+        if "api.github.com" in url:
+            return self._handle_github(url)
+
         method = req.method or ("POST" if req.data else "GET")
 
         if "search/jql" in url:
@@ -181,6 +196,17 @@ class JiraAPIMock:
         if key in self.issues:
             return MockHTTPResponse(self.issues[key])
         raise urllib.error.HTTPError("", 404, "Not Found", {}, None)
+
+    def _handle_github(self, url):
+        m = re.search(r"/repos/([^/]+/[^/]+)/issues/(\d+)", url)
+        if m:
+            repo = m.group(1)
+            number = int(m.group(2))
+            key = f"{repo}#{number}"
+            if key in self.github_issues:
+                return MockHTTPResponse(self.github_issues[key])
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        return MockHTTPResponse({})
 
 
 # ---------------------------------------------------------------------------
