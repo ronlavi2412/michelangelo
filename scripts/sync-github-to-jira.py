@@ -859,12 +859,27 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
     actions = []
     status_map = config.get("jira", {}).get("status_mapping", {})
 
+    sp_field = config.get("jira", {}).get("story_points_field", "customfield_10028")
+    sprint_field = config.get("jira", {}).get("sprint_field", "customfield_10020")
+
     for item in items:
         jira_key = item.get("_jira_key")
         board_status = item.get("board_status")
 
         if not jira_key:
             continue
+
+        # Always fetch current Jira state so the sheet stays up to date
+        issue = jira_get_issue(jira_key, [
+            "status", "issuetype", "assignee", "priority",
+            "labels", "components", "fixVersions", sp_field, sprint_field,
+        ])
+        if not issue:
+            continue
+
+        item["_jira_fields"] = issue.get("fields", {})
+        current_status = item["_jira_fields"].get("status", {}).get("name", "")
+        item["_jira_status"] = current_status
 
         # Look up status mapping by Jira issue type (Bug vs Story have different workflows)
         jira_type = item.get("suggested_jira_type", "Story")
@@ -884,19 +899,6 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
         if not target_jira_status:
             continue
 
-        # Get current Jira status + fields for audit
-        sp_field = config.get("jira", {}).get("story_points_field", "customfield_10028")
-        sprint_field = config.get("jira", {}).get("sprint_field", "customfield_10020")
-        issue = jira_get_issue(jira_key, [
-            "status", "issuetype", "assignee", "priority",
-            "labels", "components", "fixVersions", sp_field, sprint_field,
-        ])
-        if not issue:
-            continue
-
-        item["_jira_fields"] = issue.get("fields", {})
-        current_status = item["_jira_fields"].get("status", {}).get("name", "")
-        item["_jira_status"] = current_status
         if current_status == target_jira_status:
             continue  # Already in sync
 
@@ -1367,14 +1369,20 @@ def main():
                     jira_key = item.get("_jira_key", "")
                     if jira_key and jira_assign_sprint(jira_key, sprint_id):
                         jira_sprint_current = target_sprint_name
+            summary = f"[{repo_short}#{item['number']}] {item['title']}"
+            if len(summary) > 255:
+                summary = summary[:252] + "..."
             update_fields = {
+                "title": summary,
                 "engineer": eng_name,
+                "jira_type": item.get("suggested_jira_type", "Story"),
                 "story_points": resolve_story_points(item, config) or "",
                 "priority": resolve_priority(item, config) or "",
                 "fix_version": resolve_fix_version(item, config) or "",
                 "github_size": item.get("size") or "",
                 "github_priority": item.get("priority") or "",
                 "github_milestone": item.get("milestone") or "",
+                "github_labels": ", ".join(item.get("labels") or []),
                 "github_sprint": item.get("sprint") or "",
                 "jira_sprint": jira_sprint_current,
             }

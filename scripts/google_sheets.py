@@ -126,9 +126,10 @@ def update_pair(worksheet: gspread.Worksheet, row_index: int,
             {"range": _cell_ref(row_index, "jira_issue_status"), "values": [[jira_status]]},
         ]
         if fields:
-            mutable = ("engineer", "story_points", "priority", "fix_version",
+            mutable = ("title", "engineer", "jira_type",
+                        "story_points", "priority", "fix_version",
                         "github_size", "github_priority", "github_milestone",
-                        "github_sprint", "jira_sprint")
+                        "github_labels", "github_sprint", "jira_sprint")
             for key in mutable:
                 if key in fields:
                     updates.append({"range": _cell_ref(row_index, key), "values": [[fields[key]]]})
