@@ -19,6 +19,7 @@ Sheet columns:
 """
 
 import os
+import re
 
 import gspread
 from google.oauth2.service_account import Credentials
@@ -147,7 +148,47 @@ def sort_by_updated_at(worksheet: gspread.Worksheet) -> None:
         print(f"\033[93mWARN:\033[0m Google Sheets: failed to sort: {e}")
 
 
-def ensure_header(worksheet: gspread.Worksheet) -> None:
+def refresh_links(worksheet: gspread.Worksheet, github_org: str, jira_base_url: str) -> None:
+    """Reconstruct HYPERLINK formulas for github_issue_id and jira_issue_id columns."""
+    try:
+        gh_col = chr(ord("A") + HEADER_ROW.index("github_issue_id"))
+        jira_col = chr(ord("A") + HEADER_ROW.index("jira_issue_id"))
+        num_rows = len(worksheet.col_values(1))
+        if num_rows < 2:
+            return
+
+        gh_range = f"{gh_col}2:{gh_col}{num_rows}"
+        jira_range = f"{jira_col}2:{jira_col}{num_rows}"
+        gh_cells = worksheet.get(gh_range, value_render_option="FORMULA")
+        jira_cells = worksheet.get(jira_range, value_render_option="FORMULA")
+
+        updates = []
+        for i, row in enumerate(gh_cells):
+            cell_val = row[0] if row else ""
+            if cell_val and not cell_val.startswith("=HYPERLINK"):
+                m = re.match(r"^(.+)#(\d+)$", cell_val)
+                if m:
+                    repo, number = m.group(1), m.group(2)
+                    url = f"https://github.com/{github_org}/{repo}/issues/{number}"
+                    formula = f'=HYPERLINK("{url}", "{cell_val}")'
+                    updates.append({"range": f"{gh_col}{i + 2}", "values": [[formula]]})
+
+        for i, row in enumerate(jira_cells):
+            cell_val = row[0] if row else ""
+            if cell_val and not cell_val.startswith("=HYPERLINK"):
+                url = f"{jira_base_url}/browse/{cell_val}"
+                formula = f'=HYPERLINK("{url}", "{cell_val}")'
+                updates.append({"range": f"{jira_col}{i + 2}", "values": [[formula]]})
+
+        if updates:
+            worksheet.batch_update(updates, value_input_option="USER_ENTERED")
+            print(f"  Google Sheets: restored hyperlinks for {len(updates)} cells")
+    except Exception as e:
+        print(f"\033[93mWARN:\033[0m Google Sheets: failed to refresh links: {e}")
+
+
+def ensure_header(worksheet: gspread.Worksheet,
+                  github_org: str = "", jira_base_url: str = "") -> None:
     """Ensure the header row exists. If columns were reordered, migrates existing data."""
     try:
         first_row = worksheet.row_values(1)
@@ -167,5 +208,7 @@ def ensure_header(worksheet: gspread.Worksheet) -> None:
             cell_range = f"A1:{last_col}{len(new_rows)}"
             worksheet.update(new_rows, cell_range, value_input_option="USER_ENTERED")
             print(f"Google Sheets: migrated {len(all_data)} rows to new column order")
+            if github_org and jira_base_url:
+                refresh_links(worksheet, github_org, jira_base_url)
     except Exception as e:
         print(f"\033[93mWARN:\033[0m Google Sheets: failed to ensure header: {e}")

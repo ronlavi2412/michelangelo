@@ -1172,7 +1172,8 @@ def main():
     if not _sheets_ws:
         print(f"{RED}ERROR:{RESET} Failed to load Google Sheet. Cannot continue.")
         sys.exit(1)
-    google_sheets.ensure_header(_sheets_ws)
+    google_sheets.ensure_header(_sheets_ws, github_org=config["github"]["org"],
+                                    jira_base_url=JIRA_BASE)
     _sheets_rows = google_sheets.read_all_rows(_sheets_ws)
     print(f"Google Sheets: loaded {len(_sheets_rows)} tracked pairs")
     print()
@@ -1295,6 +1296,7 @@ def main():
 
     # Sort sheet after all modifications (tracked updates + new items)
     if not DRY_RUN and _sheets_ws:
+        google_sheets.refresh_links(_sheets_ws, config["github"]["org"], JIRA_BASE)
         google_sheets.sort_by_updated_at(_sheets_ws)
 
     # Summary

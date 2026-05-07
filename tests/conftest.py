@@ -346,7 +346,7 @@ class SheetsMock:
 
         gs = sync_mod.google_sheets
         monkeypatch.setattr(gs, "load_sheet", lambda *a: "mock_worksheet")
-        monkeypatch.setattr(gs, "ensure_header", lambda *a: None)
+        monkeypatch.setattr(gs, "ensure_header", lambda *a, **kw: None)
         monkeypatch.setattr(gs, "read_all_rows", lambda *a: list(mock.initial_rows))
         monkeypatch.setattr(
             gs, "find_by_github_id",
@@ -363,5 +363,6 @@ class SheetsMock:
         mock.sorted = False
         def _track_sort(ws):
             mock.sorted = True
+        monkeypatch.setattr(gs, "refresh_links", lambda *a, **kw: None)
         monkeypatch.setattr(gs, "sort_by_updated_at", _track_sort)
         return mock
