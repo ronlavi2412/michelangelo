@@ -299,7 +299,7 @@ def github_item(number, repo="konveyor/tackle2-hub", assignee="alice-dev", **kw)
         "number": number,
         "title": kw.get("title", f"Test issue {number}"),
         "type": kw.get("item_type", "Issue"),
-        "state": "OPEN",
+        "state": kw.get("state", "OPEN"),
         "url": f"https://github.com/{repo}/issues/{number}",
         "repo": repo,
         "assignees": [assignee],

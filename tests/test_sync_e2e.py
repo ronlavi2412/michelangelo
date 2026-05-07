@@ -319,6 +319,24 @@ class TestStatusSync:
 
         assert len(jira.transitioned) == 0
 
+    def test_closed_github_issue_closes_jira(self, sync_mod, tmp_path, monkeypatch):
+        """A closed GitHub issue transitions Jira to Closed regardless of board status."""
+        write_config(tmp_path)
+        write_github_data(
+            tmp_path,
+            [github_item(1, board_status="\U0001f4cb Backlog", state="CLOSED")],
+        )
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[_existing_sheet_row(1, "MTA-200")])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="New")
+        jira.add_transitions("MTA-200", [{"id": "99", "to": "Closed"}])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert ("MTA-200", "99") in jira.transitioned
+
 
 # ---------------------------------------------------------------------------
 # New items

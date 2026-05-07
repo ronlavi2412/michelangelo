@@ -771,8 +771,11 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
         if not type_map:
             type_map = status_map if not any(isinstance(v, dict) for v in status_map.values()) else {}
 
+        # GitHub issue closed -> close the Jira ticket regardless of board status
+        if item.get("state") == "CLOSED":
+            target_jira_status = "Closed"
         # If a PR was merged for this issue, use "pr_merged" mapping (e.g., Bug -> POST)
-        if item.get("has_merged_pr") and "pr_merged" in type_map:
+        elif item.get("has_merged_pr") and "pr_merged" in type_map:
             target_jira_status = type_map["pr_merged"]
         else:
             target_jira_status = type_map.get(board_status)
