@@ -65,9 +65,9 @@ def jira_request(url, email, token):
         return None
 
 
-def jira_get_issue(key, jira_api, email, token, sp_field):
+def jira_get_issue(key, jira_api, email, token, sp_field, sprint_field="customfield_10020"):
     """Fetch a Jira issue with the fields we need for the sheet."""
-    fields = f"summary,status,issuetype,priority,fixVersions,{sp_field}"
+    fields = f"summary,status,issuetype,priority,fixVersions,{sp_field},{sprint_field}"
     return jira_request(f"{jira_api}/issue/{key}?fields={fields}", email, token)
 
 
@@ -105,6 +105,7 @@ def main():
     jira_api = f"{jira_base}/rest/api/3"
     jira_project = config["jira"]["project"]
     sp_field = config["jira"].get("story_points_field", "customfield_10028")
+    sprint_field = config["jira"].get("sprint_field", "customfield_10020")
     target_repos = set(config["github"]["repos"])
 
     # Check required env vars
@@ -191,7 +192,7 @@ def main():
             continue
 
         # Fetch live Jira data
-        jira_data = jira_get_issue(jira_key, jira_api, jira_email, jira_token, sp_field)
+        jira_data = jira_get_issue(jira_key, jira_api, jira_email, jira_token, sp_field, sprint_field)
         jira_fields = jira_data.get("fields", {}) if jira_data else {}
 
         jira_status = jira_fields.get("status", {}).get("name", "")
@@ -201,6 +202,8 @@ def main():
         jira_sp = int(jira_sp) if jira_sp is not None else ""
         fix_versions = jira_fields.get("fixVersions") or []
         jira_fv = fix_versions[0]["name"] if fix_versions else ""
+        jira_sprints = jira_fields.get(sprint_field) or []
+        jira_sprint = jira_sprints[-1].get("name", "") if jira_sprints else ""
 
         # Resolve engineer name
         eng_login = next((a for a in gh.get("assignees", []) if a in engineers), "")
@@ -224,6 +227,8 @@ def main():
                 "github_size": gh.get("size") or "",
                 "github_priority": gh.get("priority") or "",
                 "github_milestone": gh.get("milestone") or "",
+                "github_sprint": gh.get("sprint") or "",
+                "jira_sprint": jira_sprint,
             },
         )
         added += 1

@@ -14,6 +14,7 @@ Sheet columns:
   github_issue_status | jira_issue_status |
   jira_type | story_points | github_size | priority | github_priority |
   fix_version | github_milestone | github_labels |
+  github_sprint | jira_sprint |
   created_at | updated_at | sync_source
 """
 
@@ -31,6 +32,7 @@ HEADER_ROW = [
     "github_issue_status", "jira_issue_status",
     "jira_type", "story_points", "github_size", "priority", "github_priority",
     "fix_version", "github_milestone", "github_labels",
+    "github_sprint", "jira_sprint",
     "created_at", "updated_at", "sync_source",
 ]
 
@@ -95,6 +97,8 @@ def append_pair(worksheet: gspread.Worksheet, github_id: str, jira_key: str,
         f.get("fix_version", ""),
         f.get("github_milestone", ""),
         f.get("github_labels", ""),
+        f.get("github_sprint", ""),
+        f.get("jira_sprint", ""),
         now, now, f.get("sync_source", ""),
     ]
     try:
@@ -122,7 +126,8 @@ def update_pair(worksheet: gspread.Worksheet, row_index: int,
         ]
         if fields:
             mutable = ("engineer", "story_points", "priority", "fix_version",
-                        "github_size", "github_priority", "github_milestone")
+                        "github_size", "github_priority", "github_milestone",
+                        "github_sprint", "jira_sprint")
             for key in mutable:
                 if key in fields:
                     updates.append({"range": _cell_ref(row_index, key), "values": [[fields[key]]]})
@@ -147,7 +152,8 @@ def ensure_header(worksheet: gspread.Worksheet) -> None:
     try:
         first_row = worksheet.row_values(1)
         if not first_row:
-            worksheet.update([HEADER_ROW], "A1:Q1", value_input_option="USER_ENTERED")
+            last_col = chr(ord("A") + len(HEADER_ROW) - 1)
+            worksheet.update([HEADER_ROW], f"A1:{last_col}1", value_input_option="USER_ENTERED")
         elif first_row != HEADER_ROW:
             old_header = first_row
             # Read all data rows keyed by the OLD header
