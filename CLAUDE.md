@@ -30,9 +30,19 @@ How the sync detects whether a GitHub issue already has a Jira ticket:
 1. **Google Sheet** - Reads all tracked pairs at startup; if `github_issue_id` matches, the item is already tracked
 2. **Jira keys in GH issue body** - `extract_jira_keys` scans for patterns like `MTA-1234` or Jira URLs (for items not yet in the sheet)
 
+### Sprint Assignment
+
+Offset-based mapping from GitHub sprints to Jira sprints via `github_sprint_base` in config:
+- GitHub "Sprint 17" (base) → Jira "MIG-NET-Frontend Sprint 1"
+- GitHub "Sprint 18" → Jira "MIG-NET-Frontend Sprint 2"
+- Formula: `jira_number = github_number - github_sprint_base + 1`
+- Jira sprint name prefix is derived from `sprint_name` in config
+- Only assigns if the Jira ticket has no sprint (never overwrites)
+- Applies to new tickets, linked items, and tracked items during bulk update
+- Sprint IDs are resolved via the Jira Agile API (`/board/{id}/sprint`) and cached per run
+
 ### Disabled Features
 
-- **Sprint assignment** (`customfield_10020`) - disabled, not setting sprint on new tickets
 - **GitHub Issue URL custom field** (`customfield_10747`) - not available on MTA project screens; GitHub URL is stored in the description and as a remote link instead
 
 ## Configuration

@@ -23,6 +23,7 @@ Usage:
 
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -330,6 +331,69 @@ def resolve_fix_version(item: dict, config: dict) -> str | None:
     return config.get("jira", {}).get("milestone_to_fix_version", {}).get(milestone)
 
 
+def resolve_jira_sprint_name(item: dict, config: dict) -> str | None:
+    """Map a GitHub sprint name to the corresponding Jira sprint name via offset."""
+    gh_sprint = item.get("sprint")
+    if not gh_sprint:
+        return None
+
+    jira_cfg = config.get("jira", {})
+    base = jira_cfg.get("github_sprint_base")
+    sprint_name_pattern = jira_cfg.get("sprint_name", "")
+
+    if base is None or not sprint_name_pattern:
+        return None
+
+    m = re.match(r"Sprint\s+(\d+)", gh_sprint)
+    if not m:
+        return None
+    gh_num = int(m.group(1))
+
+    prefix_match = re.match(r"(.+\s)\d+$", sprint_name_pattern)
+    if not prefix_match:
+        return None
+    prefix = prefix_match.group(1)
+
+    jira_num = gh_num - base + 1
+    if jira_num < 1:
+        return None
+
+    return f"{prefix}{jira_num}"
+
+
+_sprint_id_cache: dict[str, int | None] = {}
+
+
+def lookup_sprint_id(sprint_name: str, config: dict) -> int | None:
+    """Look up a Jira sprint ID by name using the Agile API. Results are cached."""
+    if sprint_name in _sprint_id_cache:
+        return _sprint_id_cache[sprint_name]
+
+    board_id = config.get("jira", {}).get("board_id")
+    if not board_id:
+        return None
+
+    url = f"{JIRA_AGILE_API}/board/{board_id}/sprint?state=active,future"
+    result = jira_request(url)
+
+    if result:
+        for sprint in result.get("values", []):
+            _sprint_id_cache[sprint.get("name", "")] = sprint.get("id")
+
+    return _sprint_id_cache.get(sprint_name)
+
+
+def jira_assign_sprint(key: str, sprint_id: int) -> bool:
+    """Move a Jira issue into a sprint using the Agile API."""
+    url = f"{JIRA_AGILE_API}/sprint/{sprint_id}/issue"
+    try:
+        jira_request(url, method="POST", data={"issues": [key]})
+        return True
+    except RuntimeError as e:
+        print(f"{RED}ERROR:{RESET} Failed to assign sprint to {key}: {e}")
+        return False
+
+
 def extract_jira_sprint(item: dict, config: dict) -> str:
     """Extract the active Jira sprint name from fetched issue fields."""
     sprint_field = config.get("jira", {}).get("sprint_field", "customfield_10020")
@@ -441,6 +505,21 @@ def process_linked_items(items: list[dict], config: dict,
                         changes.append(f"fixVersion set to {fix_version}")
                 else:
                     changes.append(f"would set fixVersion to {fix_version}")
+
+            # Assign sprint if GitHub has one and Jira ticket has none
+            target_sprint_name = resolve_jira_sprint_name(item, config)
+            if target_sprint_name and not jira_sprint_name:
+                if not dry_run:
+                    sprint_id = lookup_sprint_id(target_sprint_name, config)
+                    if sprint_id:
+                        ok = jira_assign_sprint(jira_key, sprint_id)
+                        if ok:
+                            jira_sprint_name = target_sprint_name
+                            changes.append(f"sprint set to {target_sprint_name}")
+                    else:
+                        changes.append(f"sprint '{target_sprint_name}' not found on board")
+                else:
+                    changes.append(f"would set sprint to {target_sprint_name}")
 
             # Record pair in Google Sheet
             if not dry_run:
@@ -570,11 +649,16 @@ def process_new_items(items: list[dict], config: dict,
         jira_fix_version = milestone_mapping.get(gh_milestone)
         milestone_str = f"{gh_milestone} -> {jira_fix_version}" if gh_milestone and jira_fix_version else (gh_milestone or "n/a")
 
+        # Resolve sprint
+        gh_sprint = item.get("sprint", "")
+        target_sprint = resolve_jira_sprint_name(item, config)
+        sprint_str = f"{gh_sprint} -> {target_sprint}" if gh_sprint and target_sprint else (gh_sprint or "n/a")
+
         print(f"  {BOLD}{i}.{RESET} [{repo_short}#{item['number']}] {item['title'][:65]}")
         print(f"     {item['url']}")
         print(f"     GH:   Engineer: {eng_name} ({eng_login}) | Board: {board_status or 'n/a'} | Labels: {gh_label_str}")
         print(f"     Jira: {jira_type} | Status: {target_jira_status} | Assignee: {eng_name} | Priority: {priority_str} | Size: {size_str}")
-        print(f"           Labels: {jira_label_str} | Components: {components_str} | fixVersion: {milestone_str}")
+        print(f"           Labels: {jira_label_str} | Components: {components_str} | fixVersion: {milestone_str} | Sprint: {sprint_str}")
         print()
 
         rows.append({
@@ -677,6 +761,23 @@ def process_new_items(items: list[dict], config: dict,
                 link_title = f"GitHub: {repo_short}#{item['number']}"
                 jira_add_remote_link(jira_key, item["url"], link_title)
 
+                # Assign sprint if GitHub has one
+                target_sprint_name = resolve_jira_sprint_name(item, config)
+                assigned_sprint = ""
+                if target_sprint_name:
+                    sprint_id = lookup_sprint_id(target_sprint_name, config)
+                    if sprint_id:
+                        ok = jira_assign_sprint(jira_key, sprint_id)
+                        if ok:
+                            assigned_sprint = target_sprint_name
+                            actions.append(
+                                f"  {GREEN}SPRINT{RESET} {jira_key}: assigned to {target_sprint_name}"
+                            )
+                    else:
+                        actions.append(
+                            f"  {YELLOW}SPRINT{RESET} {jira_key}: sprint '{target_sprint_name}' not found on board"
+                        )
+
                 # Record pair in Google Sheet
                 github_id = f"{repo_short}#{item['number']}"
                 board_status = item.get("board_status", "")
@@ -696,7 +797,7 @@ def process_new_items(items: list[dict], config: dict,
                         "github_priority": item.get("priority") or "",
                         "github_milestone": item.get("milestone") or "",
                         "github_sprint": item.get("sprint") or "",
-                        "jira_sprint": "",
+                        "jira_sprint": assigned_sprint,
                     },
                 )
                 sheet_rows.append({"github_issue_id": github_id, "jira_issue_id": jira_key})
@@ -1161,9 +1262,10 @@ def main():
     print(f"Fetched at: {gh_data.get('fetched_at', '?')}")
 
     # Load credentials
-    global _jira_creds, _sync_config, _sheets_ws, _sheets_rows
+    global _jira_creds, _sync_config, _sheets_ws, _sheets_rows, _sprint_id_cache
     _jira_creds = load_env_vars()
     _sync_config = config
+    _sprint_id_cache = {}
 
     # Load Google Sheets (required)
     sheets_creds = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "")
@@ -1257,6 +1359,14 @@ def main():
             jira_status = item.get("_jira_status", "")
             eng_login = item["assignees"][0] if item.get("assignees") else None
             eng_name = engineers.get(eng_login, {}).get("name", eng_login or "")
+            jira_sprint_current = extract_jira_sprint(item, config)
+            target_sprint_name = resolve_jira_sprint_name(item, config)
+            if target_sprint_name and not jira_sprint_current:
+                sprint_id = lookup_sprint_id(target_sprint_name, config)
+                if sprint_id:
+                    jira_key = item.get("_jira_key", "")
+                    if jira_key and jira_assign_sprint(jira_key, sprint_id):
+                        jira_sprint_current = target_sprint_name
             update_fields = {
                 "engineer": eng_name,
                 "story_points": resolve_story_points(item, config) or "",
@@ -1266,7 +1376,7 @@ def main():
                 "github_priority": item.get("priority") or "",
                 "github_milestone": item.get("milestone") or "",
                 "github_sprint": item.get("sprint") or "",
-                "jira_sprint": extract_jira_sprint(item, config),
+                "jira_sprint": jira_sprint_current,
             }
             for idx, row in enumerate(_sheets_rows):
                 if row.get("github_issue_id") == github_id:

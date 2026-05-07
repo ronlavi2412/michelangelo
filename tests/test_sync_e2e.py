@@ -1358,3 +1358,204 @@ class TestSprintColumns:
         _, _, _, update_fields = sheets.updated[0]
         assert update_fields["github_sprint"] == ""
         assert update_fields["jira_sprint"] == ""
+
+
+class TestSprintAssignment:
+    """Tests for automatic GitHub->Jira sprint assignment via offset mapping."""
+
+    def test_sprint_assigned_on_new_item(self, sync_mod, tmp_path, monkeypatch):
+        """New item with a GitHub sprint gets assigned to the mapped Jira sprint."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, sprint="Sprint 17"),
+        ])
+        sheets = SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        jira.add_board_sprint(9001, "MIG-NET-Frontend Sprint 1")
+        monkeypatch.setattr("builtins.input", lambda *a: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        assert len(jira.sprint_assignments) == 1
+        sprint_id, issues = jira.sprint_assignments[0]
+        assert sprint_id == 9001
+        assert "MTA-500" in issues
+
+        fields = sheets.appended[0][4]
+        assert fields["jira_sprint"] == "MIG-NET-Frontend Sprint 1"
+
+    def test_sprint_offset_calculation(self, sync_mod, tmp_path, monkeypatch):
+        """Sprint 18 with base=17 maps to 'MIG-NET-Frontend Sprint 2'."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, sprint="Sprint 18"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        jira.add_board_sprint(9002, "MIG-NET-Frontend Sprint 2")
+        monkeypatch.setattr("builtins.input", lambda *a: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.sprint_assignments) == 1
+        sprint_id, _ = jira.sprint_assignments[0]
+        assert sprint_id == 9002
+
+    def test_no_sprint_when_absent(self, sync_mod, tmp_path, monkeypatch):
+        """Items without a GitHub sprint do not get sprint assigned."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(1)])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda *a: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.sprint_assignments) == 0
+
+    def test_sprint_not_found_on_board(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """When the target sprint doesn't exist on the board, no assignment occurs."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, sprint="Sprint 20"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        jira.add_board_sprint(9001, "MIG-NET-Frontend Sprint 1")
+        monkeypatch.setattr("builtins.input", lambda *a: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.sprint_assignments) == 0
+        output = capsys.readouterr().out
+        assert "not found on board" in output
+
+    def test_sprint_assigned_on_linked_item(self, sync_mod, tmp_path, monkeypatch):
+        """Linked item with no Jira sprint gets sprint assigned."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, linked_jira_keys=["MTA-100"], sprint="Sprint 17"),
+        ])
+        sheets = SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="New", assignee_id="acc-scott")
+        jira.add_board_sprint(9001, "MIG-NET-Frontend Sprint 1")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.sprint_assignments) == 1
+        sprint_id, issues = jira.sprint_assignments[0]
+        assert sprint_id == 9001
+        assert "MTA-100" in issues
+
+    def test_sprint_not_overwritten_on_linked_item(self, sync_mod, tmp_path, monkeypatch):
+        """Linked item with existing Jira sprint is not reassigned."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, linked_jira_keys=["MTA-100"], sprint="Sprint 18"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="New", assignee_id="acc-scott",
+                       sprint_names=["MIG-NET-Frontend Sprint 1"])
+        jira.add_board_sprint(9002, "MIG-NET-Frontend Sprint 2")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.sprint_assignments) == 0
+
+    def test_sprint_assigned_on_tracked_item(self, sync_mod, tmp_path, monkeypatch):
+        """Tracked item with no Jira sprint gets sprint assigned during bulk update."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress", sprint="Sprint 17"),
+        ])
+        sheets = SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress")
+        jira.add_board_sprint(9001, "MIG-NET-Frontend Sprint 1")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.sprint_assignments) == 1
+        sprint_id, issues = jira.sprint_assignments[0]
+        assert sprint_id == 9001
+        assert "MTA-200" in issues
+
+        assert len(sheets.updated) == 1
+        _, _, _, update_fields = sheets.updated[0]
+        assert update_fields["jira_sprint"] == "MIG-NET-Frontend Sprint 1"
+
+    def test_sprint_not_overwritten_on_tracked_item(self, sync_mod, tmp_path, monkeypatch):
+        """Tracked item with existing Jira sprint is not reassigned."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress", sprint="Sprint 18"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress",
+                       sprint_names=["MIG-NET-Frontend Sprint 1"])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.sprint_assignments) == 0
+
+    def test_dry_run_no_sprint_assignment(self, sync_mod, tmp_path, monkeypatch):
+        """Dry-run mode does not assign sprints."""
+        monkeypatch.setattr(sync_mod, "DRY_RUN", True)
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, linked_jira_keys=["MTA-100"], sprint="Sprint 17"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="New", assignee_id=None)
+        jira.add_board_sprint(9001, "MIG-NET-Frontend Sprint 1")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.sprint_assignments) == 0
+
+    def test_multiple_items_same_sprint(self, sync_mod, tmp_path, monkeypatch):
+        """Multiple items in the same sprint reuse cached sprint ID lookup."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, sprint="Sprint 17"),
+            github_item(2, sprint="Sprint 17", assignee="bob-eng"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        jira.add_board_sprint(9001, "MIG-NET-Frontend Sprint 1")
+        monkeypatch.setattr("builtins.input", lambda *a: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.sprint_assignments) == 2
+        for sprint_id, _ in jira.sprint_assignments:
+            assert sprint_id == 9001

@@ -70,6 +70,8 @@ class JiraAPIMock:
         self.edits: list[tuple[str, dict]] = []
         self.transitioned: list[tuple[str, str]] = []
         self.remote_links: list[tuple[str, dict]] = []
+        self.sprint_assignments: list[tuple[int, list[str]]] = []
+        self.board_sprints: list[dict] = []
         self.github_issues: dict[str, dict] = {}
         self._next_id = 500
 
@@ -111,6 +113,10 @@ class JiraAPIMock:
             "title": f"Test GH issue {number}",
         }
 
+    def add_board_sprint(self, sprint_id: int, name: str, state: str = "active"):
+        """Register a sprint for the board sprint listing endpoint."""
+        self.board_sprints.append({"id": sprint_id, "name": name, "state": state})
+
     def add_search_result(self, jql_substring, issues):
         """Return *issues* when any JQL query contains *jql_substring*."""
         self.search_results[jql_substring] = issues
@@ -139,6 +145,12 @@ class JiraAPIMock:
 
         if "/backlog" in url:
             return MockHTTPResponse({"issues": [{"key": "MTA-1"}]})
+
+        if re.search(r"/sprint/\d+/issue", url):
+            return self._handle_sprint_issue(url, req)
+
+        if re.search(r"/board/\d+/sprint", url):
+            return self._handle_board_sprints(url)
 
         if method == "POST" and re.search(r"/issue$", url):
             return self._handle_create(req)
@@ -197,6 +209,17 @@ class JiraAPIMock:
             return MockHTTPResponse(self.issues[key])
         raise urllib.error.HTTPError("", 404, "Not Found", {}, None)
 
+    def _handle_board_sprints(self, url):
+        return MockHTTPResponse({"values": self.board_sprints})
+
+    def _handle_sprint_issue(self, url, req):
+        m = re.search(r"/sprint/(\d+)/issue", url)
+        sprint_id = int(m.group(1))
+        data = json.loads(req.data)
+        issues = data.get("issues", [])
+        self.sprint_assignments.append((sprint_id, issues))
+        return MockHTTPResponse(None)
+
     def _handle_github(self, url):
         m = re.search(r"/repos/([^/]+/[^/]+)/issues/(\d+)", url)
         if m:
@@ -228,8 +251,9 @@ def write_config(tmp_path):
             "project": "MTA",
             "github_issue_field": None,
             "sprint_field": "customfield_10020",
-            "sprint_name": "Test Sprint",
+            "sprint_name": "MIG-NET-Frontend Sprint 1",
             "sprint_id": 12345,
+            "github_sprint_base": 17,
             "board_id": 100,
             "story_points_field": "customfield_10028",
             "size_to_points_mapping": {

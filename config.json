@@ -20,6 +20,7 @@
     "sprint_field": "customfield_10020",
     "sprint_name": "MIG-NET-Frontend Sprint 1",
     "sprint_id": null,
+    "github_sprint_base": 17,
     "board_id": 11806,
     "story_points_field": "customfield_10028",
     "size_to_points_mapping": {
