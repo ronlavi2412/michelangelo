@@ -55,6 +55,13 @@
         "🔖 Ready": "To Do",
         "🏗 In progress": "In Progress",
         "✅ Done": "Dev Complete"
+      },
+      "Epic": {
+        "NEW": "New",
+        "📋 Backlog": "New",
+        "🔖 Ready": "Refinement",
+        "🏗 In progress": "In Progress",
+        "✅ Done": "Closed"
       }
     }
   },

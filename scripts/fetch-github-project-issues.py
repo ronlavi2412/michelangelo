@@ -119,8 +119,10 @@ def extract_jira_keys(text: str | None) -> list[str]:
     return sorted(keys)
 
 
-def infer_issue_type(labels: list[str]) -> str:
-    """Infer Jira issue type from GitHub labels."""
+def infer_issue_type(labels: list[str], sub_issues_count: int = 0) -> str:
+    """Infer Jira issue type from GitHub labels and sub-issue count."""
+    if sub_issues_count > 0:
+        return "Epic"
     label_set = {l.lower() for l in labels}
     if any("bug" in l for l in label_set):
         return "Bug"
@@ -163,6 +165,9 @@ query($org: String!, $projectNumber: Int!, $cursor: String) {
               comments(last: 10) { nodes { body } }
               closedByPullRequestsReferences(first: 5) {
                 nodes { number state url merged }
+              }
+              subIssues(first: 1) {
+                totalCount
               }
             }
             ... on PullRequest {
@@ -288,9 +293,11 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
 
             # For Issues, check if any merged PR closes this issue
             has_merged_pr = False
+            sub_issues_count = 0
             if not is_pr:
                 closing_prs = content.get("closedByPullRequestsReferences", {}).get("nodes", [])
                 has_merged_pr = any(pr.get("merged") for pr in closing_prs if pr)
+                sub_issues_count = content.get("subIssues", {}).get("totalCount", 0)
 
             repo = content.get("repository", {}).get("nameWithOwner", "")
             assignees = [a["login"] for a in content.get("assignees", {}).get("nodes", []) if a]
@@ -323,7 +330,8 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
                 "linked_jira_keys": jira_keys,
                 "linked_issues": linked_issues,
                 "has_merged_pr": has_merged_pr,
-                "suggested_jira_type": infer_issue_type(labels),
+                "sub_issues_count": sub_issues_count,
+                "suggested_jira_type": infer_issue_type(labels, sub_issues_count),
             })
 
         page_info = items_data.get("pageInfo", {})
@@ -394,6 +402,7 @@ def search_issues_rest(pat: str, assignee: str, org: str, target_repos: list[str
                 "body": body,
                 "linked_jira_keys": extract_jira_keys(body),
                 "linked_issues": [],
+                "sub_issues_count": 0,
                 "suggested_jira_type": infer_issue_type(labels),
             })
 

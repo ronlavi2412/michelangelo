@@ -69,6 +69,7 @@ def _gql_item(
     is_pr=False,
     closing_issues=None,
     merged_prs=None,
+    sub_issues_count=0,
 ):
     content = {
         "number": number,
@@ -90,6 +91,7 @@ def _gql_item(
         content["closedByPullRequestsReferences"] = {
             "nodes": merged_prs or []
         }
+        content["subIssues"] = {"totalCount": sub_issues_count}
     fv_nodes = []
     if status:
         fv_nodes.append({"name": status, "field": {"name": "Status"}})
@@ -347,6 +349,33 @@ class TestFetchGraphQL:
             fetch_mod.main()
 
         assert _read_output(tmp_path)["items"][0]["has_merged_pr"] is True
+
+    def test_parent_issue_becomes_epic(self, fetch_mod, tmp_path):
+        """Issues with sub-issues are inferred as Epic."""
+        write_config(tmp_path)
+        nodes = [
+            _gql_item(1, sub_issues_count=3),
+            _gql_item(2, sub_issues_count=0),
+        ]
+        with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
+            fetch_mod.main()
+
+        items = _read_output(tmp_path)["items"]
+        assert items[0]["suggested_jira_type"] == "Epic"
+        assert items[0]["sub_issues_count"] == 3
+        assert items[1]["suggested_jira_type"] == "Story"
+        assert items[1]["sub_issues_count"] == 0
+
+    def test_sub_issues_override_bug_label(self, fetch_mod, tmp_path):
+        """Sub-issues take precedence over bug labels for type inference."""
+        write_config(tmp_path)
+        nodes = [
+            _gql_item(1, labels=["kind/bug"], sub_issues_count=2),
+        ]
+        with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
+            fetch_mod.main()
+
+        assert _read_output(tmp_path)["items"][0]["suggested_jira_type"] == "Epic"
 
 
 # ---------------------------------------------------------------------------

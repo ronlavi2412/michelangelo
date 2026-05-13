@@ -262,6 +262,62 @@ class TestStatusSync:
 
         assert len(jira.transitioned) == 0
 
+    def test_preserves_do_not_touch_epic(self, sync_mod, tmp_path, monkeypatch):
+        """Epic tickets in Closed status are never regressed."""
+        write_config(tmp_path)
+        write_github_data(
+            tmp_path,
+            [github_item(1, board_status="\U0001f3d7 In progress", suggested_jira_type="Epic")],
+        )
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[_existing_sheet_row(1, "MTA-200")])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="Closed", issue_type="Epic")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.transitioned) == 0
+
+    def test_retroactive_type_change_to_epic(self, sync_mod, tmp_path, monkeypatch):
+        """Tracked Story with sub-issues gets its Jira type changed to Epic."""
+        write_config(tmp_path)
+        write_github_data(
+            tmp_path,
+            [github_item(1, board_status="\U0001f3d7 In progress",
+                         suggested_jira_type="Epic", sub_issues_count=3)],
+        )
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[_existing_sheet_row(1, "MTA-200")])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="New", issue_type="Story")
+        jira.add_transitions("MTA-200", [{"id": "21", "to": "In Progress"}])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        type_edits = [(k, f) for k, f in jira.edits if "issuetype" in f]
+        assert len(type_edits) == 1
+        assert type_edits[0][1]["issuetype"] == {"name": "Epic"}
+
+    def test_epic_transitions_when_not_closed(self, sync_mod, tmp_path, monkeypatch):
+        """Epic tickets not yet Closed can still be transitioned."""
+        write_config(tmp_path)
+        write_github_data(
+            tmp_path,
+            [github_item(1, board_status="\U0001f3d7 In progress", suggested_jira_type="Epic")],
+        )
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[_existing_sheet_row(1, "MTA-200")])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="New", issue_type="Epic")
+        jira.add_transitions("MTA-200", [{"id": "21", "to": "In Progress"}])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert ("MTA-200", "21") in jira.transitioned
+
     def test_preserves_do_not_touch_story(self, sync_mod, tmp_path, monkeypatch):
         """Story tickets in Dev Complete status are never regressed."""
         write_config(tmp_path)
@@ -532,6 +588,29 @@ class TestNewItems:
             sync_mod.main()
 
         assert len(jira.created) == 0
+
+    def test_epic_created_for_parent_issue(self, sync_mod, tmp_path, monkeypatch):
+        """Parent issues (with sub-issues) are created as Epics in Jira."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, title="Parent tracker", suggested_jira_type="Epic",
+                        sub_issues_count=5),
+        ])
+        sheets = SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        fields = jira.created[0]["fields"]
+        assert fields["issuetype"] == {"name": "Epic"}
+        assert "Parent tracker" in fields["summary"]
+
+        assert len(sheets.appended) == 1
+        assert sheets.appended[0][4]["jira_type"] == "Epic"
 
     def test_selective_approval(self, sync_mod, tmp_path, monkeypatch):
         """Only selected items are created when user enters specific numbers."""

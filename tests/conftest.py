@@ -287,6 +287,12 @@ def write_config(tmp_path):
                     "\U0001f3d7 In progress": "In Progress",
                     "\u2705 Done": "Dev Complete",
                 },
+                "Epic": {
+                    "\U0001f4cb Backlog": "New",
+                    "\U0001f516 Ready": "Refinement",
+                    "\U0001f3d7 In progress": "In Progress",
+                    "\u2705 Done": "Closed",
+                },
             },
         },
         "engineers": {
@@ -337,6 +343,7 @@ def github_item(number, repo="konveyor/tackle2-hub", assignee="alice-dev", **kw)
         "linked_jira_keys": kw.get("linked_jira_keys", []),
         "linked_issues": kw.get("linked_issues", []),
         "has_merged_pr": kw.get("has_merged_pr", False),
+        "sub_issues_count": kw.get("sub_issues_count", 0),
         "suggested_jira_type": kw.get("suggested_jira_type", "Story"),
     }
 

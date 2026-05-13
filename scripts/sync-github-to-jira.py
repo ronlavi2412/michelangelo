@@ -847,6 +847,7 @@ def process_new_items(items: list[dict], config: dict,
 # Statuses managed by downstream processes (builds, QE) — never overwrite these
 BUG_DO_NOT_TOUCH = {"POST", "MODIFIED", "ON_QA", "Verified", "Release Pending", "Closed"}
 STORY_DO_NOT_TOUCH = {"Dev Complete", "Testing", "Release Pending", "Closed"}
+EPIC_DO_NOT_TOUCH = {"Closed"}
 
 
 def process_status_sync(items: list[dict], config: dict) -> list[str]:
@@ -881,8 +882,25 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
         current_status = item["_jira_fields"].get("status", {}).get("name", "")
         item["_jira_status"] = current_status
 
-        # Look up status mapping by Jira issue type (Bug vs Story have different workflows)
+        # Update issue type if it changed (e.g., Story -> Epic when sub-issues added)
         jira_type = item.get("suggested_jira_type", "Story")
+        actual_type = item["_jira_fields"].get("issuetype", {}).get("name", "")
+        if actual_type and actual_type != jira_type and not DRY_RUN:
+            ok = jira_edit_issue(jira_key, {"issuetype": {"name": jira_type}})
+            if ok:
+                repo_short = item["repo"].split("/")[1]
+                actions.append(
+                    f"  {GREEN}TYPE{RESET} {jira_key}: {actual_type} -> {jira_type} ({repo_short}#{item['number']})"
+                )
+            else:
+                jira_type = actual_type
+        elif actual_type and actual_type != jira_type and DRY_RUN:
+            repo_short = item["repo"].split("/")[1]
+            actions.append(
+                f"  {YELLOW}WOULD RETYPE{RESET} {jira_key}: {actual_type} -> {jira_type} ({repo_short}#{item['number']})"
+            )
+
+        # Look up status mapping by Jira issue type (Bug vs Story have different workflows)
         type_map = status_map.get(jira_type)
         if not type_map:
             type_map = status_map if not any(isinstance(v, dict) for v in status_map.values()) else {}
@@ -903,7 +921,12 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
             continue  # Already in sync
 
         # Never regress tickets that are past the dev handoff point
-        do_not_touch = BUG_DO_NOT_TOUCH if jira_type == "Bug" else STORY_DO_NOT_TOUCH
+        if jira_type == "Bug":
+            do_not_touch = BUG_DO_NOT_TOUCH
+        elif jira_type == "Epic":
+            do_not_touch = EPIC_DO_NOT_TOUCH
+        else:
+            do_not_touch = STORY_DO_NOT_TOUCH
         if current_status in do_not_touch:
             continue
 

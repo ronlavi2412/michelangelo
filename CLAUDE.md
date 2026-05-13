@@ -4,8 +4,8 @@ One-way sync from GitHub (konveyor org) to Jira (MTA project) for the MIG-NET Fr
 
 ## Skills
 
-- `/sync-mta` - Run the full sync (fetches GitHub data, then syncs to Jira interactively)
-- `/sync-mta --dry-run` - Preview mode, no changes made
+- `/sync` - Run the full sync (fetches GitHub data, then syncs to Jira interactively)
+- `/sync --dry-run` - Preview mode, no changes made
 
 ## How It Works
 
@@ -51,12 +51,20 @@ Offset-based mapping from GitHub sprints to Jira sprints via `github_sprint_base
 - Environment variables - `GITHUB_PAT`, `ATLASSIAN_OAUTH_TOKEN`, `JIRA_EMAIL` (set before launch)
 - Google Sheets (required) - `GOOGLE_SERVICE_ACCOUNT_JSON` (path to service account key), `GOOGLE_SHEET_ID` (spreadsheet ID from URL)
 
-## Status Mapping
+## Issue Type Detection
 
-Jira status names are case-sensitive. Story and Bug workflows use different statuses:
+Issue type is inferred during fetch from GitHub labels and sub-issue count:
+- **Epic**: GitHub issue has sub-issues (child issues) → always Epic, regardless of labels
+- **Bug**: Label contains "bug"
+- **Story**: Default (or label contains "enhancement"/"feature"/"story")
+
+### Status Mapping
+
+Jira status names are case-sensitive. Each issue type has its own workflow:
 
 - **Story**: New, To Do, In Progress, Dev Complete, Testing, Release Pending, Closed
 - **Bug**: New, ASSIGNED, POST, MODIFIED, ON_QA, Verified, Release Pending, Closed
+- **Epic**: New, Refinement, In Progress, Closed
 
 ## Engineers
 
