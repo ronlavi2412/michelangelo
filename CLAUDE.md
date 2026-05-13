@@ -58,6 +58,8 @@ Issue type is inferred during fetch from GitHub labels and sub-issue count:
 - **Bug**: Label contains "bug"
 - **Story**: Default (or label contains "enhancement"/"feature"/"story")
 
+Child issues that have a parent in GitHub are automatically linked to the parent's Jira Epic via the Epic Link field (`customfield_10014`). Links are only set once (never overwritten) and only when both parent and child have Jira tickets.
+
 ### Status Mapping
 
 Jira status names are case-sensitive. Each issue type has its own workflow:

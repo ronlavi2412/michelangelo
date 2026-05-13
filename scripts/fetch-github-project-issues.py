@@ -169,6 +169,10 @@ query($org: String!, $projectNumber: Int!, $cursor: String) {
               subIssues(first: 1) {
                 totalCount
               }
+              parent {
+                number
+                repository { nameWithOwner }
+              }
             }
             ... on PullRequest {
               number
@@ -299,6 +303,15 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
                 has_merged_pr = any(pr.get("merged") for pr in closing_prs if pr)
                 sub_issues_count = content.get("subIssues", {}).get("totalCount", 0)
 
+            parent_issue_id = None
+            if not is_pr:
+                parent_data = content.get("parent")
+                if parent_data:
+                    parent_repo = parent_data.get("repository", {}).get("nameWithOwner", "")
+                    parent_num = parent_data.get("number")
+                    if parent_repo and parent_num:
+                        parent_issue_id = f"{parent_repo.split('/')[1]}#{parent_num}"
+
             repo = content.get("repository", {}).get("nameWithOwner", "")
             assignees = [a["login"] for a in content.get("assignees", {}).get("nodes", []) if a]
             labels = [l["name"] for l in content.get("labels", {}).get("nodes", []) if l]
@@ -331,6 +344,7 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
                 "linked_issues": linked_issues,
                 "has_merged_pr": has_merged_pr,
                 "sub_issues_count": sub_issues_count,
+                "parent_issue_id": parent_issue_id,
                 "suggested_jira_type": infer_issue_type(labels, sub_issues_count),
             })
 
@@ -403,6 +417,7 @@ def search_issues_rest(pat: str, assignee: str, org: str, target_repos: list[str
                 "linked_jira_keys": extract_jira_keys(body),
                 "linked_issues": [],
                 "sub_issues_count": 0,
+                "parent_issue_id": None,
                 "suggested_jira_type": infer_issue_type(labels),
             })
 

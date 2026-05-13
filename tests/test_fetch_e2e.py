@@ -70,6 +70,8 @@ def _gql_item(
     closing_issues=None,
     merged_prs=None,
     sub_issues_count=0,
+    parent_number=None,
+    parent_repo=None,
 ):
     content = {
         "number": number,
@@ -92,6 +94,13 @@ def _gql_item(
             "nodes": merged_prs or []
         }
         content["subIssues"] = {"totalCount": sub_issues_count}
+        if parent_number:
+            content["parent"] = {
+                "number": parent_number,
+                "repository": {"nameWithOwner": parent_repo or repo},
+            }
+        else:
+            content["parent"] = None
     fv_nodes = []
     if status:
         fv_nodes.append({"name": status, "field": {"name": "Status"}})
@@ -376,6 +385,20 @@ class TestFetchGraphQL:
             fetch_mod.main()
 
         assert _read_output(tmp_path)["items"][0]["suggested_jira_type"] == "Epic"
+
+    def test_parent_issue_id_extracted(self, fetch_mod, tmp_path):
+        """Child issues report their parent's ID."""
+        write_config(tmp_path)
+        nodes = [
+            _gql_item(1, parent_number=100, parent_repo="konveyor/tackle2-ui"),
+            _gql_item(2),
+        ]
+        with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
+            fetch_mod.main()
+
+        items = _read_output(tmp_path)["items"]
+        assert items[0]["parent_issue_id"] == "tackle2-ui#100"
+        assert items[1]["parent_issue_id"] is None
 
 
 # ---------------------------------------------------------------------------

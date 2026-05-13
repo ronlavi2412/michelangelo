@@ -255,6 +255,7 @@ def write_config(tmp_path):
             "sprint_id": 12345,
             "github_sprint_base": 17,
             "board_id": 100,
+            "epic_link_field": "customfield_10014",
             "story_points_field": "customfield_10028",
             "size_to_points_mapping": {
                 "\U0001f40b X-Large": 21,
@@ -344,6 +345,7 @@ def github_item(number, repo="konveyor/tackle2-hub", assignee="alice-dev", **kw)
         "linked_issues": kw.get("linked_issues", []),
         "has_merged_pr": kw.get("has_merged_pr", False),
         "sub_issues_count": kw.get("sub_issues_count", 0),
+        "parent_issue_id": kw.get("parent_issue_id"),
         "suggested_jira_type": kw.get("suggested_jira_type", "Story"),
     }
 

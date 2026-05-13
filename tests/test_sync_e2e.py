@@ -1638,3 +1638,103 @@ class TestSprintAssignment:
         assert len(jira.sprint_assignments) == 2
         for sprint_id, _ in jira.sprint_assignments:
             assert sprint_id == 9001
+
+
+# ---------------------------------------------------------------------------
+# Epic linking
+# ---------------------------------------------------------------------------
+
+
+class TestEpicLinking:
+
+    def test_child_linked_to_parent_epic(self, sync_mod, tmp_path, monkeypatch):
+        """A tracked child issue gets its Epic Link set to the parent Epic's Jira key."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(100, suggested_jira_type="Epic", sub_issues_count=1),
+            github_item(101, parent_issue_id="tackle2-hub#100"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(100, "MTA-300"),
+            _existing_sheet_row(101, "MTA-301"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-300", status="In Progress", issue_type="Epic")
+        jira.add_issue("MTA-301", status="In Progress")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        epic_edits = [(k, f) for k, f in jira.edits if "customfield_10014" in f]
+        assert len(epic_edits) == 1
+        assert epic_edits[0][0] == "MTA-301"
+        assert epic_edits[0][1]["customfield_10014"] == "MTA-300"
+
+    def test_epic_link_not_overwritten(self, sync_mod, tmp_path, monkeypatch):
+        """Epic Link is not overwritten if already set on the child."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(100, suggested_jira_type="Epic", sub_issues_count=1),
+            github_item(101, parent_issue_id="tackle2-hub#100"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(100, "MTA-300"),
+            _existing_sheet_row(101, "MTA-301"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-300", status="In Progress", issue_type="Epic")
+        jira.add_issue("MTA-301", status="In Progress")
+        jira.issues["MTA-301"]["fields"]["customfield_10014"] = "MTA-999"
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        epic_edits = [(k, f) for k, f in jira.edits if "customfield_10014" in f]
+        assert len(epic_edits) == 0
+
+    def test_child_without_synced_parent_skipped(self, sync_mod, tmp_path, monkeypatch):
+        """A child whose parent has no Jira key is skipped."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(101, parent_issue_id="tackle2-ui#999"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(101, "MTA-301"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-301", status="In Progress")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        epic_edits = [(k, f) for k, f in jira.edits if "customfield_10014" in f]
+        assert len(epic_edits) == 0
+
+    def test_dry_run_no_epic_link(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Dry-run mode prints WOULD LINK but does not set Epic Link."""
+        monkeypatch.setattr(sync_mod, "DRY_RUN", True)
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(100, suggested_jira_type="Epic", sub_issues_count=1),
+            github_item(101, parent_issue_id="tackle2-hub#100"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(100, "MTA-300"),
+            _existing_sheet_row(101, "MTA-301"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-300", status="In Progress", issue_type="Epic")
+        jira.add_issue("MTA-301", status="In Progress")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.edits) == 0
+        output = capsys.readouterr().out
+        assert "WOULD LINK" in output
+        assert "MTA-301" in output
+        assert "MTA-300" in output

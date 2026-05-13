@@ -755,6 +755,7 @@ def process_new_items(items: list[dict], config: dict,
 
             if result and "key" in result:
                 jira_key = result["key"]
+                item["_created_jira_key"] = jira_key
                 created += 1
 
                 # Add GitHub issue link to the Jira ticket
@@ -842,6 +843,65 @@ def process_new_items(items: list[dict], config: dict,
             actions.append(f"  {RED}FAILED{RESET} {repo_short}#{item['number']}: {e}")
 
     return actions, created, skipped
+
+
+def process_epic_linking(items: list[dict], config: dict, dry_run: bool) -> list[str]:
+    """Link child issues to their parent Epic in Jira via the Epic Link field."""
+    actions = []
+    epic_link_field = config.get("jira", {}).get("epic_link_field")
+    if not epic_link_field:
+        return actions
+
+    github_id_to_jira = {}
+    for item in items:
+        repo_short = item["repo"].split("/")[1]
+        gid = f"{repo_short}#{item['number']}"
+        jira_key = item.get("_jira_key") or item.get("_created_jira_key")
+        if not jira_key:
+            for k in item.get("linked_jira_keys", []):
+                jira_key = k
+                break
+        if jira_key:
+            github_id_to_jira[gid] = jira_key
+
+    for item in items:
+        parent_id = item.get("parent_issue_id")
+        if not parent_id:
+            continue
+
+        parent_jira_key = github_id_to_jira.get(parent_id)
+        if not parent_jira_key:
+            continue
+
+        child_jira_key = item.get("_jira_key") or item.get("_created_jira_key")
+        if not child_jira_key:
+            continue
+
+        if item.get("suggested_jira_type") == "Epic":
+            continue
+
+        repo_short = item["repo"].split("/")[1]
+
+        if dry_run:
+            actions.append(
+                f"  {YELLOW}WOULD LINK{RESET} {child_jira_key} -> {parent_jira_key} ({repo_short}#{item['number']} is child of {parent_id})"
+            )
+            continue
+
+        issue = jira_get_issue(child_jira_key, [epic_link_field])
+        if not issue:
+            continue
+        current_epic = issue.get("fields", {}).get(epic_link_field)
+        if current_epic:
+            continue
+
+        ok = jira_edit_issue(child_jira_key, {epic_link_field: parent_jira_key})
+        if ok:
+            actions.append(
+                f"  {GREEN}LINKED{RESET} {child_jira_key} -> {parent_jira_key} ({repo_short}#{item['number']} is child of {parent_id})"
+            )
+
+    return actions
 
 
 # Statuses managed by downstream processes (builds, QE) — never overwrite these
@@ -1437,6 +1497,17 @@ def main():
         for a in actions:
             print(a)
         print()
+
+    # Link child issues to parent Epics
+    print(f"{BOLD}--- Epic Linking ---{RESET}")
+    link_actions = process_epic_linking(items, config, DRY_RUN)
+    if link_actions:
+        all_actions.extend(link_actions)
+        for a in link_actions:
+            print(a)
+    else:
+        print(f"  {GREEN}No new links needed{RESET}")
+    print()
 
     # Sort sheet after all modifications (tracked updates + new items)
     if not DRY_RUN and _sheets_ws:
