@@ -1,5 +1,7 @@
 # Michelangelo - GitHub-to-Jira Sync
 
+## Overview
+
 One-way sync from GitHub (konveyor org) to Jira (MTA project) for the MIG-NET Frontend team.
 
 ## What It Does
@@ -48,10 +50,10 @@ export GOOGLE_SHEET_ID=your_spreadsheet_id
 claude                    # launch Claude Code with tokens in the environment
 
 # Then use the skill shortcut
-/sync-mta
+/sync
 
 # Or preview
-/sync-mta --dry-run
+/sync --dry-run
 ```
 
 ## Requirements
@@ -66,7 +68,7 @@ claude                    # launch Claude Code with tokens in the environment
 
 ## Architecture
 
-```
+```text
 GitHub Projects v2 (GraphQL API)
         |
         v
@@ -117,7 +119,7 @@ Edit `jira.status_mapping` in `config.json`. Keys are the GitHub Projects board 
 
 ## File Structure
 
-```
+```text
 config.json                         # All configuration (engineers, repos, statuses)
 pyproject.toml                      # Python project metadata + dependencies
 Makefile                            # fetch, sync, dry-run, lint, test targets
@@ -128,14 +130,13 @@ scripts/
   backfill-sheet.py                 # One-time utility to populate sheet from APIs
 data/sync/
   github-project-issues.json        # Fetched GitHub data (regenerated each run)
-  mapping.json                      # Historical GitHub->Jira mapping (backup only)
 tests/
   conftest.py                       # JiraAPIMock, SheetsMock, test helpers
-  test_fetch_e2e.py                 # Fetch script tests (29 tests)
-  test_sync_e2e.py                  # Sync script tests (50+ tests)
+  test_fetch_e2e.py                 # Fetch script tests (22 tests)
+  test_sync_e2e.py                  # Sync script tests (78 tests)
 .claude/
   agents/github-jira-sync.md        # Claude Code agent specification
-  skills/sync-mta.md                # Claude Code /sync-mta skill
+  skills/sync/SKILL.md              # Claude Code /sync skill
 ```
 
 ## De-duplication
@@ -145,3 +146,7 @@ The sync never creates duplicate tickets. It checks 3 layers:
 1. **Google Sheet** - Reads all tracked pairs at startup; if a GitHub issue is already recorded, it's treated as "tracked" (status sync only, no creation)
 2. **Jira keys in GitHub description** - Parses issue body and comments for MTA-xxx, MTV-xxx, or Jira URLs; these are treated as "linked" (field sync, then recorded in sheet)
 3. **User confirmation** - Items with no existing Jira ticket are proposed interactively; user must approve before creation
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, testing, and code conventions.

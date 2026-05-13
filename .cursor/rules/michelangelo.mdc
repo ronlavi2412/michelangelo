@@ -1,0 +1,26 @@
+---
+description: Michelangelo project conventions and context pointers
+globs: "**/*"
+alwaysApply: true
+---
+
+# Michelangelo
+
+One-way GitHub-to-Jira sync (konveyor org -> MTA project).
+
+## Context
+
+- [AGENTS.md](../../AGENTS.md) -- structure, patterns, review guidelines
+- [ARCHITECTURE.md](../../ARCHITECTURE.md) -- data flow, external APIs
+- [CONTRIBUTING.md](../../CONTRIBUTING.md) -- dev setup, testing, conventions
+
+## Key Rules
+
+- Python 3.10+, all HTTP via `urllib.request` (no `requests` lib)
+- Config changes go in `config.json`, not script code
+- Jira field IDs in `config.json`, never hardcoded
+- Lint: `make lint` (Ruff, 120 char lines)
+- Test: `make test` (pytest, 100 tests, all HTTP mocked via `JiraAPIMock`/`SheetsMock`)
+- Never create Jira tickets without user approval
+- Never overwrite QE/release statuses (POST, ON_QA, Dev Complete, Verified)
+- No `.env` files -- use exported environment variables

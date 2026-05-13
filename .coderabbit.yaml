@@ -1,0 +1,42 @@
+# CodeRabbit AI code review configuration
+# https://docs.coderabbit.ai/reference/configuration
+
+reviews:
+  profile: chill
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!data/sync/**"
+    - "!**/__pycache__/**"
+    - "!*.egg-info/**"
+  path_instructions:
+    - path: "scripts/sync-github-to-jira.py"
+      instructions: >
+        This is the main sync script. Watch for:
+        hardcoded Jira field IDs (should be in config.json),
+        status protection sets (BUG_DO_NOT_TOUCH, STORY_DO_NOT_TOUCH)
+        staying in sync with the status_mapping in config.json,
+        and new Jira API calls missing error handling.
+    - path: "scripts/fetch-github-project-issues.py"
+      instructions: >
+        This fetches GitHub Projects v2 data via GraphQL.
+        Verify that GraphQL query changes match the item
+        parsing logic below. Check that the REST fallback
+        path stays compatible.
+    - path: "scripts/google_sheets.py"
+      instructions: >
+        Check that HEADER_ROW stays in sync with any new
+        columns. Verify batch_update calls use correct
+        cell references.
+    - path: "config.json"
+      instructions: >
+        Verify Jira status names are case-sensitive and match
+        actual Jira workflow statuses. Check that field IDs
+        (customfield_XXXXX) are correct for the MTA project.
+    - path: "tests/**"
+      instructions: >
+        Tests mock all HTTP at the urllib level. Verify new
+        test cases use JiraAPIMock and SheetsMock from conftest.py.
+        Check that github_item() helper defaults are sensible
+        for the test scenario.
