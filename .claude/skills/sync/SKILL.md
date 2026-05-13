@@ -1,5 +1,5 @@
 ---
-skill: sync-mta
+skill: sync
 description: Sync GitHub Konveyor issues to Jira MTA for team engineers
 user-invocable: true
 ---
@@ -9,8 +9,8 @@ Sync team engineers's GitHub Konveyor work to Jira MTA project. One-way sync (Gi
 ## Usage
 
 ```bash
-/sync-mta              # Full sync (interactive - asks before creating tickets)
-/sync-mta --dry-run    # Preview only, no changes
+/sync              # Full sync (interactive - asks before creating tickets)
+/sync --dry-run    # Preview only, no changes
 ```
 
 ## What This Does

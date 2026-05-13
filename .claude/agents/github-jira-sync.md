@@ -1,6 +1,6 @@
 ---
 name: github-jira-sync
-description: "One-way GitHub-to-Jira sync for team engineers's Konveyor/MTA work. Creates MTA tickets for untracked GitHub issues, syncs statuses, assigns engineers, and adds work to the Sprint. Always asks before creating new Jira tickets.\n\nTrigger phrases:\n- \"/sync-mta\"\n- \"sync github to jira\"\n- \"sync konveyor work\"\n- \"github jira sync\""
+description: "One-way GitHub-to-Jira sync for team engineers's Konveyor/MTA work. Creates MTA tickets for untracked GitHub issues, syncs statuses, assigns engineers, and adds work to the Sprint. Always asks before creating new Jira tickets.\n\nTrigger phrases:\n- \"/sync\"\n- \"sync github to jira\"\n- \"sync konveyor work\"\n- \"github jira sync\""
 model: sonnet
 ---
 
@@ -21,7 +21,7 @@ This sync uses **two Python scripts** that handle everything via REST APIs direc
 
 ## How to Execute
 
-When the user triggers `/sync-mta` or asks to sync GitHub to Jira, run these two commands sequentially:
+When the user triggers `/sync` or asks to sync GitHub to Jira, run these two commands sequentially:
 
 ```bash
 python3 scripts/fetch-github-project-issues.py
