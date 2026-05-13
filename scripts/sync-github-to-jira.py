@@ -1263,7 +1263,7 @@ def process_sprint_audit(config: dict, gh_items: list[dict],
         if gh_item.get("has_merged_pr") and "pr_merged" in type_map:
             expected_jira_status = type_map["pr_merged"]
         else:
-            expected_jira_status = type_map.get(board_status) or "NEW"
+            expected_jira_status = type_map.get(board_status) or "New"
 
         if jira_status != expected_jira_status:
             repo_short = gh_item["repo"].split("/")[1]
