@@ -245,6 +245,7 @@ def write_config(tmp_path):
             "project_number": 67,
             "repos": ["konveyor/tackle2-hub", "konveyor/tackle2-ui"],
             "excluded_board_statuses": ["\u2705 Done"],
+            "full_sync_repos": ["konveyor/tackle2-ui"],
         },
         "jira": {
             "base_url": "https://test.atlassian.net",
@@ -333,7 +334,7 @@ def github_item(number, repo="konveyor/tackle2-hub", assignee="alice-dev", **kw)
         "state": kw.get("state", "OPEN"),
         "url": f"https://github.com/{repo}/issues/{number}",
         "repo": repo,
-        "assignees": [assignee],
+        "assignees": [assignee] if assignee else [],
         "board_status": kw.get("board_status", "\U0001f3d7 In progress"),
         "sprint": kw.get("sprint"),
         "size": kw.get("size"),

@@ -42,7 +42,7 @@ def load_config() -> dict:
     """Load configuration from config.json."""
     if not CONFIG_FILE.exists():
         print(f"{RED}ERROR:{RESET} Config file not found: {CONFIG_FILE}")
-        print(f"  Copy config.json.example to config.json and edit it.")
+        print("  Copy config.json.example to config.json and edit it.")
         sys.exit(1)
     return json.loads(CONFIG_FILE.read_text())
 
@@ -75,7 +75,7 @@ def load_github_pat() -> str:
         return pat
 
     print(f"{RED}ERROR:{RESET} GITHUB_PAT not set in environment")
-    print(f"  export GITHUB_PAT=ghp_your_token_here")
+    print("  export GITHUB_PAT=ghp_your_token_here")
     sys.exit(1)
 
 
@@ -123,10 +123,10 @@ def infer_issue_type(labels: list[str], sub_issues_count: int = 0) -> str:
     """Infer Jira issue type from GitHub labels and sub-issue count."""
     if sub_issues_count > 0:
         return "Epic"
-    label_set = {l.lower() for l in labels}
-    if any("bug" in l for l in label_set):
+    label_set = {lb.lower() for lb in labels}
+    if any("bug" in lb for lb in label_set):
         return "Bug"
-    if any(k in l for l in label_set for k in ("enhancement", "feature", "story")):
+    if any(k in lb for lb in label_set for k in ("enhancement", "feature", "story")):
         return "Story"
     return "Story"  # default
 
@@ -166,8 +166,10 @@ query($org: String!, $projectNumber: Int!, $cursor: String) {
               closedByPullRequestsReferences(first: 5) {
                 nodes { number state url merged }
               }
-              subIssues(first: 1) {
-                totalCount
+              subIssues(first: 50) {
+                nodes {
+                  issueType { name }
+                }
               }
               parent {
                 number
@@ -301,7 +303,11 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
             if not is_pr:
                 closing_prs = content.get("closedByPullRequestsReferences", {}).get("nodes", [])
                 has_merged_pr = any(pr.get("merged") for pr in closing_prs if pr)
-                sub_issues_count = content.get("subIssues", {}).get("totalCount", 0)
+                sub_issue_nodes = content.get("subIssues", {}).get("nodes", [])
+                sub_issues_count = sum(
+                    1 for n in sub_issue_nodes
+                    if (n.get("issueType") or {}).get("name") != "Task"
+                )
 
             parent_issue_id = None
             if not is_pr:
@@ -314,7 +320,7 @@ def fetch_projects_v2(pat: str, org: str, project_number: int) -> list[dict] | N
 
             repo = content.get("repository", {}).get("nameWithOwner", "")
             assignees = [a["login"] for a in content.get("assignees", {}).get("nodes", []) if a]
-            labels = [l["name"] for l in content.get("labels", {}).get("nodes", []) if l]
+            labels = [lb["name"] for lb in content.get("labels", {}).get("nodes", []) if lb]
             body = content.get("body", "") or ""
             comments = [c.get("body", "") for c in content.get("comments", {}).get("nodes", []) if c]
 
@@ -395,7 +401,7 @@ def search_issues_rest(pat: str, assignee: str, org: str, target_repos: list[str
             is_pr = item_type == "pr"
             content_type = "PullRequest" if is_pr else "Issue"
             assignees = [a["login"] for a in item.get("assignees", []) if a]
-            labels = [l["name"] for l in item.get("labels", []) if l]
+            labels = [lb["name"] for lb in item.get("labels", []) if lb]
             body = item.get("body", "") or ""
 
             items.append({
@@ -425,13 +431,79 @@ def search_issues_rest(pat: str, assignee: str, org: str, target_repos: list[str
     return items
 
 
+def search_all_repo_issues_rest(pat: str, repo: str) -> list[dict]:
+    """Fetch ALL open issues from a repo via REST search (no assignee filter).
+
+    Used for full-sync repos where every issue should be mirrored to Jira.
+    """
+    items = []
+    page = 1
+    query = f"repo:{repo} is:issue is:open"
+
+    while True:
+        url = (f"{GITHUB_API}/search/issues?q={urllib.request.quote(query)}"
+               f"&per_page=100&page={page}&sort=updated&order=desc")
+
+        log(f"Full-repo search: {repo} page {page}")
+        try:
+            result = github_request(url, pat)
+        except RuntimeError as e:
+            log(f"Full-repo search failed: {e}", "WARN")
+            break
+
+        page_items = result.get("items", [])
+        if not page_items:
+            break
+
+        total_count = result.get("total_count", 0)
+        if page == 1 and total_count > 1000:
+            log(f"{repo} has {total_count} open issues; GitHub search caps at 1000", "WARN")
+
+        for item in page_items:
+            assignees = [a["login"] for a in item.get("assignees", []) if a]
+            labels = [lb["name"] for lb in item.get("labels", []) if lb]
+            body = item.get("body", "") or ""
+
+            items.append({
+                "github_node_id": item.get("node_id", ""),
+                "number": item.get("number"),
+                "title": item.get("title", ""),
+                "type": "Issue",
+                "state": item.get("state", "").upper(),
+                "url": item.get("html_url", ""),
+                "repo": repo,
+                "assignees": assignees,
+                "board_status": None,
+                "sprint": None,
+                "size": None,
+                "priority": None,
+                "milestone": (item.get("milestone") or {}).get("title"),
+                "labels": labels,
+                "body": body,
+                "linked_jira_keys": extract_jira_keys(body),
+                "linked_issues": [],
+                "sub_issues_count": 0,
+                "parent_issue_id": None,
+                "suggested_jira_type": infer_issue_type(labels),
+            })
+
+        if len(page_items) < 100:
+            break
+        page += 1
+
+    log(f"Full-repo search: found {len(items)} issues in {repo}", "OK")
+    return items
+
+
 # --- Main Logic ---
 
 
 def filter_and_deduplicate(items: list[dict], target_repos: list[str],
                            target_assignees: list[str],
-                           excluded_statuses: set[str]) -> list[dict]:
+                           excluded_statuses: set[str],
+                           full_sync_repos: set[str] | None = None) -> list[dict]:
     """Filter items to target repos/assignees and deduplicate."""
+    full_sync_repos = full_sync_repos or set()
     seen_urls = set()
     filtered = []
 
@@ -440,9 +512,10 @@ def filter_and_deduplicate(items: list[dict], target_repos: list[str],
         if item["repo"] not in target_repos:
             continue
 
-        # Skip items not assigned to our target engineers
-        if not any(a in target_assignees for a in item["assignees"]):
-            continue
+        # Skip items not assigned to our target engineers (unless full-sync repo)
+        if item["repo"] not in full_sync_repos:
+            if not any(a in target_assignees for a in item["assignees"]):
+                continue
 
         # Skip excluded board statuses (Projects v2 only)
         if item.get("board_status") in excluded_statuses:
@@ -475,17 +548,20 @@ def main():
     target_repos = gh["repos"]
     assignees = list(engineers.keys())
     excluded_statuses = set(gh.get("excluded_board_statuses", []))
+    full_sync_repos = set(gh.get("full_sync_repos", []))
 
     pat = load_github_pat()
     log(f"Loaded GITHUB_PAT ({len(pat)} chars)")
     log(f"Config: org={org} project={project_number} engineers={assignees}")
+    if full_sync_repos:
+        log(f"Full-sync repos: {sorted(full_sync_repos)}")
 
     # Try Projects v2 first
     project_items = fetch_projects_v2(pat, org, project_number)
     source = "projects_v2"
 
     if project_items is not None:
-        items = filter_and_deduplicate(project_items, target_repos, assignees, excluded_statuses)
+        items = filter_and_deduplicate(project_items, target_repos, assignees, excluded_statuses, full_sync_repos)
         log(f"Projects v2: {len(items)} items after filtering", "OK")
 
         # Also do supplementary REST search for items NOT on the board
@@ -498,6 +574,19 @@ def main():
                     items.append(ri)
                     board_urls.add(ri["url"])
         log(f"Total after supplementary search: {len(items)} items", "OK")
+
+        # Full-sync repos: fetch ALL open issues (regardless of assignee or board)
+        for repo in sorted(full_sync_repos):
+            repo_items = search_all_repo_issues_rest(pat, repo)
+            added = 0
+            for ri in repo_items:
+                if ri["url"] not in board_urls:
+                    ri["_source"] = "full_sync"
+                    items.append(ri)
+                    board_urls.add(ri["url"])
+                    added += 1
+            if added:
+                log(f"Full-sync {repo}: added {added} issues not on board", "OK")
     else:
         # Fallback to REST search only
         log("Falling back to REST API search (no board statuses available)", "WARN")
@@ -505,7 +594,9 @@ def main():
         all_items = []
         for assignee in assignees:
             all_items.extend(search_issues_rest(pat, assignee, org, target_repos))
-        items = filter_and_deduplicate(all_items, target_repos, assignees, excluded_statuses)
+        for repo in sorted(full_sync_repos):
+            all_items.extend(search_all_repo_issues_rest(pat, repo))
+        items = filter_and_deduplicate(all_items, target_repos, assignees, excluded_statuses, full_sync_repos)
         log(f"REST fallback: {len(items)} items after filtering", "OK")
 
     # Build output
@@ -539,8 +630,8 @@ def main():
 
     if source == "rest_search":
         print(f"\n{YELLOW}NOTE:{RESET} Board statuses not available (PAT needs 'read:project' scope)")
-        print(f"  Update your PAT at: https://github.com/settings/tokens")
-        print(f"  Required scope: read:project (for organization projects)")
+        print("  Update your PAT at: https://github.com/settings/tokens")
+        print("  Required scope: read:project (for organization projects)")
 
 
 if __name__ == "__main__":

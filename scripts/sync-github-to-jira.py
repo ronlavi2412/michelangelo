@@ -56,7 +56,7 @@ if "--approve" in sys.argv:
     if idx + 1 < len(sys.argv):
         APPROVE = sys.argv[idx + 1]
     else:
-        print(f"\033[91mERROR:\033[0m --approve requires a value: 'all', 'none', or comma-separated numbers (e.g., '1,3,5')")
+        print("\033[91mERROR:\033[0m --approve requires a value: 'all', 'none', or comma-separated numbers (e.g., '1,3,5')")
         sys.exit(1)
 
 # Module-level state (set in main)
@@ -82,13 +82,13 @@ def load_env_vars() -> dict:
     token = os.environ.get("ATLASSIAN_OAUTH_TOKEN", "")
     if not token:
         print(f"{RED}ERROR:{RESET} ATLASSIAN_OAUTH_TOKEN not set in environment")
-        print(f"  export ATLASSIAN_OAUTH_TOKEN=your_jira_api_token_here")
+        print("  export ATLASSIAN_OAUTH_TOKEN=your_jira_api_token_here")
         sys.exit(1)
 
     email = os.environ.get("JIRA_EMAIL", "")
     if not email:
         print(f"{RED}ERROR:{RESET} JIRA_EMAIL not set in environment")
-        print(f"  export JIRA_EMAIL=you@example.com")
+        print("  export JIRA_EMAIL=you@example.com")
         sys.exit(1)
 
     return {"token": token, "email": email}
@@ -615,8 +615,10 @@ def process_new_items(items: list[dict], config: dict,
     print(f"\n{BOLD}=== GITHUB ISSUES WITHOUT JIRA TRACKER ==={RESET}\n")
     for i, item in enumerate(items, 1):
         repo_short = item["repo"].split("/")[1]
-        eng_login = item["assignees"][0] if item["assignees"] else "?"
-        eng_name = engineers.get(eng_login, {}).get("name", eng_login)
+        eng_login = item["assignees"][0] if item["assignees"] else None
+        eng_info = engineers.get(eng_login, {})
+        eng_name = eng_info.get("name", eng_login or "unassigned")
+        jira_assignee_display = eng_name if eng_info.get("jira_account_id") else "unassigned"
 
         # GitHub labels (all, unfiltered)
         gh_labels = item.get("labels", [])
@@ -656,17 +658,17 @@ def process_new_items(items: list[dict], config: dict,
 
         print(f"  {BOLD}{i}.{RESET} [{repo_short}#{item['number']}] {item['title'][:65]}")
         print(f"     {item['url']}")
-        print(f"     GH:   Engineer: {eng_name} ({eng_login}) | Board: {board_status or 'n/a'} | Labels: {gh_label_str}")
-        print(f"     Jira: {jira_type} | Status: {target_jira_status} | Assignee: {eng_name} | Priority: {priority_str} | Size: {size_str}")
+        print(f"     GH:   Engineer: {eng_name} ({eng_login or '?'}) | Board: {board_status or 'n/a'} | Labels: {gh_label_str}")
+        print(f"     Jira: {jira_type} | Status: {target_jira_status} | Assignee: {jira_assignee_display} | Priority: {priority_str} | Size: {size_str}")
         print(f"           Labels: {jira_label_str} | Components: {components_str} | fixVersion: {milestone_str} | Sprint: {sprint_str}")
         print()
 
         rows.append({
             "i": i, "issue": f"[{repo_short}#{item['number']}]({item['url']})",
             "title": item["title"],
-            "eng": f"{eng_name} ({eng_login})", "board": board_status or "n/a",
+            "eng": f"{eng_name} ({eng_login or '?'})", "board": board_status or "n/a",
             "gh_labels": gh_label_str, "jira_type": jira_type,
-            "jira_status": target_jira_status, "jira_assignee": eng_name,
+            "jira_status": target_jira_status, "jira_assignee": jira_assignee_display,
             "jira_priority": priority_str, "jira_size": size_str,
             "jira_labels": jira_label_str, "jira_components": components_str,
             "jira_fix_version": milestone_str,
@@ -685,7 +687,7 @@ def process_new_items(items: list[dict], config: dict,
         response = approve.strip().lower()
         print(f"{BLUE}AUTO-APPROVE:{RESET} Using pre-approved selection: {approve}")
     else:
-        print(f"Enter numbers to approve (e.g., '1,3,5'), 'all', or 'none': ", end="")
+        print("Enter numbers to approve (e.g., '1,3,5'), 'all', or 'none': ", end="")
         try:
             response = input().strip().lower()
         except (EOFError, KeyboardInterrupt):
@@ -1167,8 +1169,8 @@ def audit_tracked_fields(items: list[dict], config: dict) -> tuple[list[str], in
                 mismatches.append(f"fixVersion: expected {expected_fv}, got {actual_versions}")
 
         actual_labels = {
-            l.get("name", "") if isinstance(l, dict) else l
-            for l in (jira_fields.get("labels") or [])
+            lb.get("name", "") if isinstance(lb, dict) else lb
+            for lb in (jira_fields.get("labels") or [])
         }
         if not expected_labels.issubset(actual_labels):
             missing = expected_labels - actual_labels
@@ -1239,8 +1241,8 @@ def process_sprint_audit(config: dict, gh_items: list[dict],
         jira_status = fields_data.get("status", {}).get("name", "")
         jira_type = fields_data.get("issuetype", {}).get("name", "Story")
         labels = [
-            l.get("name", "") if isinstance(l, dict) else l
-            for l in (fields_data.get("labels") or [])
+            lb.get("name", "") if isinstance(lb, dict) else lb
+            for lb in (fields_data.get("labels") or [])
         ]
 
         # Find GitHub item via sheet
@@ -1314,14 +1316,14 @@ def main():
     # Load config
     if not CONFIG_FILE.exists():
         print(f"{RED}ERROR:{RESET} Config file not found: {CONFIG_FILE}")
-        print(f"  Copy config.json.example to config.json and edit it.")
+        print("  Copy config.json.example to config.json and edit it.")
         sys.exit(1)
 
     config = load_json(CONFIG_FILE)
 
     if APPROVE is not None and DRY_RUN:
         print(f"{RED}ERROR:{RESET} --approve and --dry-run are mutually exclusive.")
-        print(f"  Run --dry-run first to preview, then --approve to execute.")
+        print("  Run --dry-run first to preview, then --approve to execute.")
         sys.exit(1)
 
     # Set module-level Jira URL from config
@@ -1333,7 +1335,7 @@ def main():
     # Load data
     if not GH_DATA_FILE.exists():
         print(f"{RED}ERROR:{RESET} GitHub data not found. Run first:")
-        print(f"  python3 scripts/fetch-github-project-issues.py")
+        print("  python3 scripts/fetch-github-project-issues.py")
         sys.exit(1)
 
     gh_data = load_json(GH_DATA_FILE)

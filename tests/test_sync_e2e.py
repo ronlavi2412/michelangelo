@@ -630,6 +630,47 @@ class TestNewItems:
         assert len(jira.created) == 1
         assert "Second" in jira.created[0]["fields"]["summary"]
 
+    def test_creates_unassigned_ticket_for_unknown_engineer(self, sync_mod, tmp_path, monkeypatch):
+        """An item with an assignee not in the engineers config creates an unassigned Jira ticket."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, repo="konveyor/tackle2-ui", assignee="community_user",
+                        title="Community contribution"),
+        ])
+        sheets = SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        fields = jira.created[0]["fields"]
+        assert "assignee" not in fields
+        assert "Community contribution" in fields["summary"]
+        assert len(sheets.appended) == 1
+
+    def test_creates_unassigned_ticket_for_no_assignee(self, sync_mod, tmp_path, monkeypatch):
+        """An item with no assignees creates an unassigned Jira ticket."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, repo="konveyor/tackle2-ui", assignee=None,
+                        title="Unassigned issue"),
+        ])
+        sheets = SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        fields = jira.created[0]["fields"]
+        assert "assignee" not in fields
+        assert "Unassigned issue" in fields["summary"]
+
 
 # ---------------------------------------------------------------------------
 # Dry-run mode

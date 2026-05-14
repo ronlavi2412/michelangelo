@@ -70,6 +70,7 @@ def _gql_item(
     closing_issues=None,
     merged_prs=None,
     sub_issues_count=0,
+    sub_issue_nodes=None,
     parent_number=None,
     parent_repo=None,
 ):
@@ -80,7 +81,7 @@ def _gql_item(
         "url": f"https://github.com/{repo}/issues/{number}",
         "body": body,
         "repository": {"nameWithOwner": repo},
-        "assignees": {"nodes": [{"login": assignee}]},
+        "assignees": {"nodes": [{"login": assignee}] if assignee else []},
         "labels": {"nodes": [{"name": l} for l in (labels or [])]},
         "comments": {"nodes": [{"body": c} for c in (comments or [])]},
         "milestone": {"title": milestone} if milestone else None,
@@ -93,7 +94,11 @@ def _gql_item(
         content["closedByPullRequestsReferences"] = {
             "nodes": merged_prs or []
         }
-        content["subIssues"] = {"totalCount": sub_issues_count}
+        if sub_issue_nodes is not None:
+            nodes = sub_issue_nodes
+        else:
+            nodes = [{"issueType": None} for _ in range(sub_issues_count)]
+        content["subIssues"] = {"totalCount": len(nodes), "nodes": nodes}
         if parent_number:
             content["parent"] = {
                 "number": parent_number,
@@ -119,7 +124,7 @@ def _rest_search(items):
 
 
 def _rest_item(number, repo="konveyor/tackle2-hub", assignee="alice-dev",
-               milestone=None):
+               milestone=None, labels=None):
     item = {
         "node_id": f"node-{number}",
         "number": number,
@@ -128,8 +133,8 @@ def _rest_item(number, repo="konveyor/tackle2-hub", assignee="alice-dev",
         "html_url": f"https://github.com/{repo}/issues/{number}",
         "body": "",
         "repository_url": f"https://api.github.com/repos/{repo}",
-        "assignees": [{"login": assignee}],
-        "labels": [],
+        "assignees": [{"login": assignee}] if assignee else [],
+        "labels": [{"name": l} for l in (labels or [])],
         "milestone": {"title": milestone} if milestone else None,
     }
     return item
@@ -386,6 +391,38 @@ class TestFetchGraphQL:
 
         assert _read_output(tmp_path)["items"][0]["suggested_jira_type"] == "Epic"
 
+    def test_task_only_sub_issues_not_epic(self, fetch_mod, tmp_path):
+        """Issues whose sub-issues are all GitHub Tasks stay as Story."""
+        write_config(tmp_path)
+        task_nodes = [{"issueType": {"name": "Task"}}]
+        nodes = [
+            _gql_item(1, sub_issue_nodes=task_nodes),
+        ]
+        with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
+            fetch_mod.main()
+
+        item = _read_output(tmp_path)["items"][0]
+        assert item["suggested_jira_type"] == "Story"
+        assert item["sub_issues_count"] == 0
+
+    def test_mixed_sub_issues_still_epic(self, fetch_mod, tmp_path):
+        """Issues with a mix of Task and non-Task sub-issues become Epic."""
+        write_config(tmp_path)
+        mixed_nodes = [
+            {"issueType": {"name": "Task"}},
+            {"issueType": None},
+            {"issueType": {"name": "Task"}},
+        ]
+        nodes = [
+            _gql_item(1, sub_issue_nodes=mixed_nodes),
+        ]
+        with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
+            fetch_mod.main()
+
+        item = _read_output(tmp_path)["items"][0]
+        assert item["suggested_jira_type"] == "Epic"
+        assert item["sub_issues_count"] == 1
+
     def test_parent_issue_id_extracted(self, fetch_mod, tmp_path):
         """Child issues report their parent's ID."""
         write_config(tmp_path)
@@ -440,3 +477,99 @@ class TestFetchRESTFallback:
             fetch_mod.main()
 
         assert _read_output(tmp_path)["source"] == "rest_search"
+
+
+# ---------------------------------------------------------------------------
+# Full-sync repo tests
+# ---------------------------------------------------------------------------
+
+
+class TestFullSyncRepos:
+
+    def test_full_sync_includes_unknown_assignee(self, fetch_mod, tmp_path):
+        """Items in a full-sync repo pass the filter even with an unknown assignee."""
+        write_config(tmp_path)
+        nodes = [
+            _gql_item(1, repo="konveyor/tackle2-ui", assignee="community_user"),
+        ]
+        with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
+            fetch_mod.main()
+
+        out = _read_output(tmp_path)
+        assert out["total_items"] == 1
+        assert out["items"][0]["assignees"] == ["community_user"]
+
+    def test_full_sync_includes_unassigned(self, fetch_mod, tmp_path):
+        """Unassigned items in a full-sync repo pass the filter."""
+        write_config(tmp_path)
+        nodes = [
+            _gql_item(1, repo="konveyor/tackle2-ui", assignee=None),
+        ]
+        with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
+            fetch_mod.main()
+
+        out = _read_output(tmp_path)
+        assert out["total_items"] == 1
+        assert out["items"][0]["assignees"] == []
+
+    def test_non_full_sync_repo_still_filters_assignees(self, fetch_mod, tmp_path):
+        """Items in non-full-sync repos are still filtered by assignee."""
+        write_config(tmp_path)
+        nodes = [
+            _gql_item(1, repo="konveyor/tackle2-hub", assignee="community_user"),
+        ]
+        with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
+            fetch_mod.main()
+
+        assert _read_output(tmp_path)["total_items"] == 0
+
+    def test_full_sync_rest_search_adds_non_board_items(self, fetch_mod, tmp_path):
+        """Full-repo REST search adds issues not on the board."""
+        write_config(tmp_path)
+        nodes = [_gql_item(1, repo="konveyor/tackle2-ui", assignee="alice-dev")]
+        rest_item = _rest_item(50, repo="konveyor/tackle2-ui", assignee="someone_else")
+
+        call_count = {"graphql": 0, "rest_assignee": 0, "rest_full": 0}
+
+        def handler(req, **kwargs):
+            url = req.full_url
+            if "graphql" in url:
+                call_count["graphql"] += 1
+                return MockHTTPResponse(_graphql_response(nodes))
+            if "search/issues" in url:
+                query = urllib.parse.unquote(url)
+                if "assignee:" in query:
+                    call_count["rest_assignee"] += 1
+                    return MockHTTPResponse(_rest_search([]))
+                else:
+                    call_count["rest_full"] += 1
+                    return MockHTTPResponse(_rest_search([rest_item]))
+            return MockHTTPResponse({})
+
+        with patch("urllib.request.urlopen", side_effect=handler):
+            fetch_mod.main()
+
+        out = _read_output(tmp_path)
+        assert out["total_items"] == 2
+        full_sync_items = [i for i in out["items"] if i.get("_source") == "full_sync"]
+        assert len(full_sync_items) == 1
+        assert full_sync_items[0]["number"] == 50
+        assert call_count["rest_full"] >= 1
+
+    def test_full_sync_rest_deduplicates_with_board(self, fetch_mod, tmp_path):
+        """Items already on the board are not duplicated by full-repo REST search."""
+        write_config(tmp_path)
+        nodes = [_gql_item(1, repo="konveyor/tackle2-ui", assignee="alice-dev")]
+        rest_item = _rest_item(1, repo="konveyor/tackle2-ui", assignee="alice-dev")
+
+        def handler(req, **kwargs):
+            if "graphql" in req.full_url:
+                return MockHTTPResponse(_graphql_response(nodes))
+            if "search/issues" in req.full_url:
+                return MockHTTPResponse(_rest_search([rest_item]))
+            return MockHTTPResponse({})
+
+        with patch("urllib.request.urlopen", side_effect=handler):
+            fetch_mod.main()
+
+        assert _read_output(tmp_path)["total_items"] == 1
