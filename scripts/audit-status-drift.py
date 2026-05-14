@@ -10,7 +10,7 @@ import json
 import requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
-from typing import Dict, List, Tuple, Optional
+from typing import List, Tuple, Optional
 
 # Load config
 with open('config.json', 'r') as f:
@@ -275,7 +275,6 @@ def main():
         return
 
     # Skip header row
-    header = sheet_data[0]
     rows = sheet_data[1:]
 
     print(f"\nAuditing {len(rows)} tracked pairs...\n")
@@ -341,7 +340,7 @@ def main():
     with open('data/sync/audit-results.json', 'w') as f:
         json.dump(results, indent=2, fp=f)
 
-    print(f"\nDetailed results saved to data/sync/audit-results.json")
+    print("\nDetailed results saved to data/sync/audit-results.json")
 
 
 if __name__ == '__main__':

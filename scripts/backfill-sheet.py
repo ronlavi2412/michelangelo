@@ -15,7 +15,6 @@ import base64
 import importlib.util
 import json
 import os
-import re
 import sys
 import urllib.error
 import urllib.request
@@ -23,7 +22,7 @@ from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
-import google_sheets
+import google_sheets  # noqa: E402
 
 # Import fetch script (hyphenated filename requires importlib)
 _fetch_spec = importlib.util.spec_from_file_location(

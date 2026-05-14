@@ -18,7 +18,6 @@ Sheet columns:
   created_at | updated_at | sync_source
 """
 
-import os
 import re
 
 import gspread
@@ -197,7 +196,6 @@ def ensure_header(worksheet: gspread.Worksheet,
             last_col = chr(ord("A") + len(HEADER_ROW) - 1)
             worksheet.update([HEADER_ROW], f"A1:{last_col}1", value_input_option="USER_ENTERED")
         elif first_row != HEADER_ROW:
-            old_header = first_row
             # Read all data rows keyed by the OLD header
             all_data = worksheet.get_all_records()
             # Build new rows in the correct column order

@@ -64,7 +64,7 @@ fields = {
 
 print(f"Updating {issue_key}...")
 print(f"  - Assignee: Bob Engineer ({radek_account_id})")
-print(f"  - Story Points: 8")
+print("  - Story Points: 8")
 
 try:
     jira_request(f"issue/{issue_key}", method="PUT", data={"fields": fields})
