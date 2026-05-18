@@ -1,6 +1,7 @@
 """Shared test infrastructure for e2e tests."""
 
 import importlib.util
+import io
 import json
 import re
 import urllib.error
@@ -73,6 +74,7 @@ class JiraAPIMock:
         self.sprint_assignments: list[tuple[int, list[str]]] = []
         self.board_sprints: list[dict] = []
         self.github_issues: dict[str, dict] = {}
+        self.reject_issuetype_edit: set[str] = set()
         self._next_id = 500
 
     def add_issue(self, key, status, assignee_id=None, issue_type="Story",
@@ -203,7 +205,11 @@ class JiraAPIMock:
     def _handle_issue(self, key, method, req):
         if method == "PUT":
             data = json.loads(req.data)
-            self.edits.append((key, data.get("fields", {})))
+            fields = data.get("fields", {})
+            if "issuetype" in fields and key in self.reject_issuetype_edit:
+                body = json.dumps({"errorMessages": [], "errors": {"issuetype": "The issue type selected is invalid."}})
+                raise urllib.error.HTTPError("", 400, "Bad Request", {}, io.BytesIO(body.encode()))
+            self.edits.append((key, fields))
             return MockHTTPResponse(None)
         if key in self.issues:
             return MockHTTPResponse(self.issues[key])
@@ -368,6 +374,7 @@ class SheetsMock:
     def __init__(self):
         self.appended: list[tuple] = []   # (github_id, jira_key, status, jira_status, fields)
         self.updated: list[tuple] = []    # (row_index, status, jira_status, fields)
+        self.batch_updated: list[tuple] = []  # same shape as updated, from batch_update_pairs
         self.initial_rows: list[dict] = []
 
     @classmethod
@@ -394,6 +401,13 @@ class SheetsMock:
             gs, "update_pair",
             lambda ws, idx, status, jira_status="", fields=None: mock.updated.append((idx, status, jira_status, fields)) or True,
         )
+
+        def _batch_update(ws, updates):
+            mock.batch_updated.extend(updates)
+            mock.updated.extend(updates)
+            return len(updates)
+        monkeypatch.setattr(gs, "batch_update_pairs", _batch_update)
+
         mock.sorted = False
         def _track_sort(ws):
             mock.sorted = True

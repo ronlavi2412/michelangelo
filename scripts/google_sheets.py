@@ -139,6 +139,41 @@ def update_pair(worksheet: gspread.Worksheet, row_index: int,
         return False
 
 
+def batch_update_pairs(worksheet: gspread.Worksheet,
+                       updates: list[tuple[int, str, str, dict | None]]) -> int:
+    """Batch-update multiple rows in a single API call.
+
+    Each entry in *updates* is (row_index, status, jira_status, fields)
+    with the same semantics as update_pair().
+    Returns the number of rows included in the batch.
+    """
+    if not updates:
+        return 0
+
+    now = datetime.now(timezone.utc).isoformat()
+    all_cells: list[dict] = []
+    for row_index, status, jira_status, fields in updates:
+        all_cells.extend([
+            {"range": _cell_ref(row_index, "updated_at"), "values": [[now]]},
+            {"range": _cell_ref(row_index, "github_issue_status"), "values": [[status]]},
+            {"range": _cell_ref(row_index, "jira_issue_status"), "values": [[jira_status]]},
+        ])
+        if fields:
+            mutable = ("title", "engineer", "jira_type",
+                       "story_points", "priority", "fix_version",
+                       "github_size", "github_priority", "github_milestone",
+                       "github_labels", "github_sprint", "jira_sprint")
+            for key in mutable:
+                if key in fields:
+                    all_cells.append({"range": _cell_ref(row_index, key), "values": [[fields[key]]]})
+    try:
+        worksheet.batch_update(all_cells, value_input_option="USER_ENTERED")
+        return len(updates)
+    except Exception as e:
+        print(f"\033[93mWARN:\033[0m Google Sheets: batch update failed ({len(updates)} rows): {e}")
+        return 0
+
+
 def sort_by_updated_at(worksheet: gspread.Worksheet) -> None:
     """Sort sheet by updated_at descending so recently updated rows appear first."""
     try:

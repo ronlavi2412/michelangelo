@@ -393,6 +393,29 @@ class TestStatusSync:
 
         assert ("MTA-200", "99") in jira.transitioned
 
+    def test_issuetype_rejection_logs_warn_not_error(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """When Jira rejects an issuetype change, output shows WARN not ERROR."""
+        write_config(tmp_path)
+        write_github_data(
+            tmp_path,
+            [github_item(1, board_status="\U0001f3d7 In progress",
+                         suggested_jira_type="Epic", sub_issues_count=3)],
+        )
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[_existing_sheet_row(1, "MTA-200")])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="New", issue_type="Story")
+        jira.reject_issuetype_edit.add("MTA-200")
+        jira.add_transitions("MTA-200", [{"id": "21", "to": "In Progress"}])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        output = capsys.readouterr().out
+        assert "WARN" in output
+        assert "cannot retype" in output
+        assert "ERROR" not in output
+
 
 # ---------------------------------------------------------------------------
 # New items
@@ -1112,6 +1135,28 @@ class TestRemoteLinkAndSheets:
         assert update_fields["priority"] == "Major"
         assert update_fields["github_size"] == "\U0001f407 Small"
         assert update_fields["github_priority"] == "\U0001f3d4 High"
+
+    def test_tracked_items_use_batch_update(self, sync_mod, tmp_path, monkeypatch):
+        """Tracked items are updated via batch_update_pairs, not individual update_pair calls."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress"),
+            github_item(2, board_status="\U0001f3d7 In progress", assignee="bob-eng"),
+        ])
+        sheets = SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+            _existing_sheet_row(2, "MTA-201"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress")
+        jira.add_issue("MTA-201", status="In Progress")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(sheets.batch_updated) == 2
+        assert len(sheets.updated) == 2
 
     def test_no_remote_link_or_sheets_on_decline(self, sync_mod, tmp_path, monkeypatch):
         """Declined items get no remote link or Sheets write."""

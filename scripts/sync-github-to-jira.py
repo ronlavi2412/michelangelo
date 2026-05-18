@@ -948,13 +948,17 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
         jira_type = item.get("suggested_jira_type", "Story")
         actual_type = item["_jira_fields"].get("issuetype", {}).get("name", "")
         if actual_type and actual_type != jira_type and not DRY_RUN:
-            ok = jira_edit_issue(jira_key, {"issuetype": {"name": jira_type}})
-            if ok:
-                repo_short = item["repo"].split("/")[1]
+            repo_short = item["repo"].split("/")[1]
+            try:
+                jira_request(f"issue/{jira_key}", method="PUT",
+                             data={"fields": {"issuetype": {"name": jira_type}}})
                 actions.append(
                     f"  {GREEN}TYPE{RESET} {jira_key}: {actual_type} -> {jira_type} ({repo_short}#{item['number']})"
                 )
-            else:
+            except RuntimeError:
+                actions.append(
+                    f"  {YELLOW}WARN{RESET} {jira_key}: cannot retype {actual_type} -> {jira_type} ({repo_short}#{item['number']})"
+                )
                 jira_type = actual_type
         elif actual_type and actual_type != jira_type and DRY_RUN:
             repo_short = item["repo"].split("/")[1]
@@ -1438,7 +1442,7 @@ def main():
     if not DRY_RUN:
         engineers = config.get("engineers", {})
         all_tracked = categories["linked"] + categories["tracked"]
-        updated_count = 0
+        pending_updates = []
         for item in all_tracked:
             repo_short = item["repo"].split("/")[1]
             github_id = f"{repo_short}#{item['number']}"
@@ -1473,10 +1477,9 @@ def main():
             }
             for idx, row in enumerate(_sheets_rows):
                 if row.get("github_issue_id") == github_id:
-                    if google_sheets.update_pair(_sheets_ws, idx + 2, board_status, jira_status,
-                                                  fields=update_fields):
-                        updated_count += 1
+                    pending_updates.append((idx + 2, board_status, jira_status, update_fields))
                     break
+        updated_count = google_sheets.batch_update_pairs(_sheets_ws, pending_updates)
         if updated_count:
             print(f"  Google Sheets: updated {updated_count} existing rows")
 
