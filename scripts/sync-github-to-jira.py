@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -131,15 +132,23 @@ def jira_request(
     body = json.dumps(data).encode() if data else None
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
 
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            content = resp.read().decode()
-            return json.loads(content) if content else None
-    except urllib.error.HTTPError as e:
-        body_text = e.read().decode() if e.fp else ""
-        if e.code == 404:
-            return None
-        raise RuntimeError(f"Jira API {e.code} {method} {path}: {body_text[:300]}") from e
+    max_retries = 3
+    for attempt in range(max_retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                content = resp.read().decode()
+                return json.loads(content) if content else None
+        except urllib.error.HTTPError as e:
+            body_text = e.read().decode() if e.fp else ""
+            if e.code == 404:
+                return None
+            if e.code == 429 and attempt < max_retries:
+                delay = 5 * (2 ** attempt)
+                print(f"\033[93m  Rate limited (429), retrying in {delay}s (attempt {attempt + 1}/{max_retries})...\033[0m")
+                time.sleep(delay)
+                req = urllib.request.Request(url, data=body, headers=headers, method=method)
+                continue
+            raise RuntimeError(f"Jira API {e.code} {method} {path}: {body_text[:300]}") from e
 
 
 def jira_search(jql: str, fields: list[str], max_results: int = 50) -> list[dict]:
