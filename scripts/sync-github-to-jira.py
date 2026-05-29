@@ -149,6 +149,14 @@ def jira_request(
                 req = urllib.request.Request(url, data=body, headers=headers, method=method)
                 continue
             raise RuntimeError(f"Jira API {e.code} {method} {path}: {body_text[:300]}") from e
+        except urllib.error.URLError as e:
+            if attempt < max_retries:
+                delay = 5 * (2 ** attempt)
+                print(f"\033[93m  Connection error, retrying in {delay}s (attempt {attempt + 1}/{max_retries})...\033[0m")
+                time.sleep(delay)
+                req = urllib.request.Request(url, data=body, headers=headers, method=method)
+                continue
+            raise RuntimeError(f"Jira API connection error {method} {path}: {e}") from e
 
 
 def jira_search(jql: str, fields: list[str], max_results: int = 50) -> list[dict]:
@@ -227,6 +235,31 @@ def jira_add_remote_link(key: str, url: str, title: str) -> bool:
         return True
     except RuntimeError as e:
         print(f"{RED}ERROR:{RESET} Failed to add remote link to {key}: {e}")
+        return False
+
+
+def jira_add_comment(key: str, body: str) -> bool:
+    """Add a comment to a Jira issue using Atlassian Document Format."""
+    try:
+        jira_request(
+            f"issue/{key}/comment",
+            method="POST",
+            data={
+                "body": {
+                    "type": "doc",
+                    "version": 1,
+                    "content": [
+                        {
+                            "type": "paragraph",
+                            "content": [{"type": "text", "text": body}],
+                        }
+                    ],
+                }
+            },
+        )
+        return True
+    except RuntimeError as e:
+        print(f"  {YELLOW}WARN{RESET} Failed to add comment to {key}: {e}")
         return False
 
 
@@ -566,6 +599,10 @@ def process_linked_items(items: list[dict], config: dict,
                 f"  {GREEN}LINKED{RESET} {jira_key} ({status}) <- {repo_short}#{item['number']} | {change_str}"
             )
 
+            if changes and not dry_run:
+                comment = f"GitHub Sync: {', '.join(changes)} (from {repo_short}#{item['number']})"
+                jira_add_comment(jira_key, comment)
+
     return actions
 
 
@@ -818,6 +855,8 @@ def process_new_items(items: list[dict], config: dict,
                     f"  {GREEN}CREATED{RESET} {jira_key} <- {repo_short}#{item['number']} ({item['suggested_jira_type']}, {eng_name})"
                 )
 
+                jira_add_comment(jira_key, f"GitHub Sync: ticket created from {repo_short}#{item['number']}")
+
                 # Verify the created ticket
                 expected = {
                     "assignee_id": assignee_id,
@@ -899,6 +938,16 @@ def process_epic_linking(items: list[dict], config: dict, dry_run: bool) -> list
             )
             continue
 
+        parent_issue = jira_get_issue(parent_jira_key, ["issuetype"])
+        if not parent_issue:
+            continue
+        parent_type = parent_issue.get("fields", {}).get("issuetype", {}).get("name", "")
+        if parent_type != "Epic":
+            actions.append(
+                f"  {YELLOW}SKIP{RESET} {child_jira_key}: parent {parent_jira_key} is {parent_type}, not Epic ({parent_id})"
+            )
+            continue
+
         issue = jira_get_issue(child_jira_key, [epic_link_field])
         if not issue:
             continue
@@ -911,6 +960,7 @@ def process_epic_linking(items: list[dict], config: dict, dry_run: bool) -> list
             actions.append(
                 f"  {GREEN}LINKED{RESET} {child_jira_key} -> {parent_jira_key} ({repo_short}#{item['number']} is child of {parent_id})"
             )
+            jira_add_comment(child_jira_key, f"GitHub Sync: linked as child of {parent_jira_key} (from {parent_id})")
 
     return actions
 
@@ -1017,6 +1067,12 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
                 actions.append(
                     f"  {GREEN}STATUS{RESET} {jira_key}: {current_status} -> {target_jira_status} (from {repo_short}#{item['number']})"
                 )
+                if not DRY_RUN:
+                    jira_add_comment(
+                        jira_key,
+                        f"GitHub Sync: status changed from {current_status} to {target_jira_status}"
+                        f" (from {repo_short}#{item['number']} board status: {board_status})",
+                    )
         else:
             repo_short = item["repo"].split("/")[1]
             actions.append(
@@ -1110,6 +1166,7 @@ def process_orphan_closure(
                 actions.append(
                     f"  {GREEN}CLOSED{RESET} {jira_key}: {current_status} -> Closed ({gid})"
                 )
+                jira_add_comment(jira_key, f"GitHub Sync: closed — GitHub issue {gid} is closed and off the board")
         closed_count += 1
 
     actions.append(f"  Orphan closure: {closed_count} closed, {len(orphans) - closed_count} skipped")

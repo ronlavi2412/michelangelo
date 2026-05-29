@@ -1824,3 +1824,144 @@ class TestEpicLinking:
         assert "WOULD LINK" in output
         assert "MTA-301" in output
         assert "MTA-300" in output
+
+    def test_epic_link_skipped_when_parent_not_epic(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Epic link is skipped with WARN when parent is not an Epic type."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(100, suggested_jira_type="Epic", sub_issues_count=1),
+            github_item(101, parent_issue_id="tackle2-hub#100"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(100, "MTA-300"),
+            _existing_sheet_row(101, "MTA-301"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-300", status="In Progress", issue_type="Story")
+        jira.add_issue("MTA-301", status="In Progress")
+        jira.reject_issuetype_edit.add("MTA-300")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        epic_edits = [(k, f) for k, f in jira.edits if "customfield_10014" in f]
+        assert len(epic_edits) == 0
+
+        output = capsys.readouterr().out
+        assert "parent MTA-300 is Story, not Epic" in output
+
+
+# ---------------------------------------------------------------------------
+# Jira comments
+# ---------------------------------------------------------------------------
+
+
+class TestJiraComments:
+
+    def test_status_transition_adds_comment(self, sync_mod, tmp_path, monkeypatch):
+        """A status transition adds a Jira comment."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="New")
+        jira.add_transitions("MTA-200", [{"id": "21", "to": "In Progress"}])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.transitioned) == 1
+        comment_keys = [k for k, _ in jira.comments]
+        assert "MTA-200" in comment_keys
+        comment_body = next(b for k, b in jira.comments if k == "MTA-200")
+        assert "status changed" in str(comment_body)
+
+    def test_linked_item_changes_add_comment(self, sync_mod, tmp_path, monkeypatch):
+        """Assignment changes on linked items add a Jira comment."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, assignee="alice-dev", linked_jira_keys=["MTA-100"]),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="New", assignee_id="old-id")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        comment_keys = [k for k, _ in jira.comments]
+        assert "MTA-100" in comment_keys
+        comment_body = next(b for k, b in jira.comments if k == "MTA-100")
+        assert "assigned to Alice Developer" in str(comment_body)
+
+    def test_new_ticket_gets_comment(self, sync_mod, tmp_path, monkeypatch):
+        """A newly created Jira ticket gets a creation comment."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f516 Ready"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        jira = JiraAPIMock()
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        created_key = list(jira.issues.keys())[-1]
+        comment_keys = [k for k, _ in jira.comments]
+        assert created_key in comment_keys
+        comment_body = next(b for k, b in jira.comments if k == created_key)
+        assert "ticket created from" in str(comment_body)
+
+    def test_epic_link_adds_comment(self, sync_mod, tmp_path, monkeypatch):
+        """Setting an epic link adds a comment to the child ticket."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(100, suggested_jira_type="Epic", sub_issues_count=1),
+            github_item(101, parent_issue_id="tackle2-hub#100"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(100, "MTA-300"),
+            _existing_sheet_row(101, "MTA-301"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-300", status="In Progress", issue_type="Epic")
+        jira.add_issue("MTA-301", status="In Progress")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        comment_keys = [k for k, _ in jira.comments]
+        assert "MTA-301" in comment_keys
+        comment_body = next(b for k, b in jira.comments if k == "MTA-301")
+        assert "linked as child of MTA-300" in str(comment_body)
+
+    def test_no_comments_in_dry_run(self, sync_mod, tmp_path, monkeypatch):
+        """Dry-run mode does not add any Jira comments."""
+        monkeypatch.setattr(sync_mod, "DRY_RUN", True)
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="New")
+        jira.add_transitions("MTA-200", [{"id": "21", "to": "ASSIGNED"}])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.comments) == 0

@@ -71,6 +71,7 @@ class JiraAPIMock:
         self.edits: list[tuple[str, dict]] = []
         self.transitioned: list[tuple[str, str]] = []
         self.remote_links: list[tuple[str, dict]] = []
+        self.comments: list[tuple[str, dict]] = []
         self.sprint_assignments: list[tuple[int, list[str]]] = []
         self.board_sprints: list[dict] = []
         self.github_issues: dict[str, dict] = {}
@@ -139,6 +140,9 @@ class JiraAPIMock:
         if "/transitions" in url:
             return self._handle_transitions(url, method, req)
 
+        if "/comment" in url:
+            return self._handle_comment(url, method, req)
+
         if "/remotelink" in url:
             return self._handle_remote_link(url, method, req)
 
@@ -187,6 +191,14 @@ class JiraAPIMock:
             self.remote_links.append((key, data.get("object", {})))
             return MockHTTPResponse({"id": 1}, status=201)
         return MockHTTPResponse([])
+
+    def _handle_comment(self, url, method, req):
+        key = re.search(r"/issue/([A-Z]+-\d+)/comment", url).group(1)
+        if method == "POST":
+            data = json.loads(req.data)
+            self.comments.append((key, data.get("body", {})))
+            return MockHTTPResponse({"id": "10001"}, status=201)
+        return MockHTTPResponse({"comments": []})
 
     def _handle_create(self, req):
         data = json.loads(req.data)
