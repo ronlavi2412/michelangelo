@@ -174,6 +174,22 @@ def batch_update_pairs(worksheet: gspread.Worksheet,
         return 0
 
 
+def delete_rows(worksheet: gspread.Worksheet, row_indices: list[int]) -> int:
+    """Delete rows by their 1-based indices (row 1 = header).
+
+    Deletes highest index first so earlier indices stay valid.
+    Returns the number of rows deleted.
+    """
+    deleted = 0
+    for idx in sorted(row_indices, reverse=True):
+        try:
+            worksheet.delete_rows(idx)
+            deleted += 1
+        except Exception as e:
+            print(f"\033[93mWARN:\033[0m Google Sheets: failed to delete row {idx}: {e}")
+    return deleted
+
+
 def sort_by_updated_at(worksheet: gspread.Worksheet) -> None:
     """Sort sheet by updated_at descending so recently updated rows appear first."""
     try:

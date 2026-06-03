@@ -1173,6 +1173,58 @@ def process_orphan_closure(
     return actions
 
 
+def process_duplicate_cleanup(
+    sheet_rows: list[dict],
+    dry_run: bool,
+) -> tuple[list[str], int]:
+    """Remove tracked rows whose Jira ticket was closed as Duplicate.
+
+    Uses a single JQL query to batch-check all closed tickets.
+    Returns (action_lines, removed_count).
+    """
+    actions = []
+
+    closed_map: dict[str, tuple[int, str]] = {}
+    for idx, row in enumerate(sheet_rows):
+        jira_key = row.get("jira_issue_id", "")
+        gid = row.get("github_issue_id", "")
+        if jira_key and row.get("jira_issue_status", "") == "Closed":
+            closed_map[jira_key] = (idx, gid)
+
+    if not closed_map:
+        return actions, 0
+
+    keys_csv = ", ".join(closed_map.keys())
+    duplicates = jira_search(
+        f"key in ({keys_csv}) AND resolution = Duplicate",
+        ["resolution"],
+        max_results=len(closed_map),
+    )
+
+    dup_keys = {issue["key"] for issue in duplicates}
+    if not dup_keys:
+        return actions, 0
+
+    row_indices_to_delete = []
+    gids_to_remove = set()
+    for jira_key in sorted(dup_keys):
+        idx, gid = closed_map[jira_key]
+        sheet_row_index = idx + 2  # +1 for header, +1 for 0-based to 1-based
+        row_indices_to_delete.append(sheet_row_index)
+        gids_to_remove.add(gid)
+        actions.append(
+            f"  {GREEN}REMOVED{RESET} {jira_key}: closed duplicate ({gid})"
+        )
+
+    if not dry_run:
+        google_sheets.delete_rows(_sheets_ws, row_indices_to_delete)
+        sheet_rows[:] = [r for r in sheet_rows if r.get("github_issue_id", "") not in gids_to_remove]
+
+    removed = len(dup_keys)
+    actions.append(f"  Duplicate cleanup: {removed} removed")
+    return actions, removed
+
+
 def audit_tracked_fields(items: list[dict], config: dict) -> tuple[list[str], int, int]:
     """Audit Jira fields on tracked items against GitHub-derived expected values.
 
@@ -1504,6 +1556,18 @@ def main():
         print(f"  {YELLOW}SKIP{RESET} Orphan closure: GITHUB_PAT not set")
         print()
 
+    # Remove tracked rows whose Jira ticket was closed as Duplicate
+    dup_removed = 0
+    print(f"{BOLD}--- Duplicate Cleanup ---{RESET}")
+    dup_actions, dup_removed = process_duplicate_cleanup(_sheets_rows, DRY_RUN)
+    if dup_actions:
+        all_actions.extend(dup_actions)
+        for a in dup_actions:
+            print(a)
+    else:
+        print(f"  {GREEN}No closed duplicates{RESET}")
+    print()
+
     # Update Google Sheet rows for all tracked items
     if not DRY_RUN:
         engineers = config.get("engineers", {})
@@ -1603,6 +1667,8 @@ def main():
         print(f"  Field drift detected: {drift_count} items")
     if orphan_closed:
         print(f"  Orphans closed: {orphan_closed}")
+    if dup_removed:
+        print(f"  Duplicates removed: {dup_removed}")
     print(f"  Jira board: {jira_cfg.get('board_id', 'n/a')}")
 
 
