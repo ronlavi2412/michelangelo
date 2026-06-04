@@ -77,6 +77,19 @@ def find_by_github_id(rows: list[dict], github_id: str) -> dict | None:
     return None
 
 
+def load_archived_ids(main_ws: gspread.Worksheet) -> set[str]:
+    """Load github_issue_id values from the 'Archived' tab (if it exists)."""
+    try:
+        archive_ws = main_ws.spreadsheet.worksheet("Archived")
+        col_values = archive_ws.col_values(_col("github_issue_id"))
+        return set(col_values[1:])  # skip header
+    except gspread.exceptions.WorksheetNotFound:
+        return set()
+    except Exception as e:
+        print(f"\033[93mWARN:\033[0m Google Sheets: failed to load archived IDs: {e}")
+        return set()
+
+
 def append_pair(worksheet: gspread.Worksheet, github_id: str, jira_key: str,
                 status: str, jira_status: str = "",
                 github_url: str = "", jira_url: str = "",
@@ -177,17 +190,62 @@ def batch_update_pairs(worksheet: gspread.Worksheet,
 def delete_rows(worksheet: gspread.Worksheet, row_indices: list[int]) -> int:
     """Delete rows by their 1-based indices (row 1 = header).
 
-    Deletes highest index first so earlier indices stay valid.
+    Uses a single batch API call with deleteDimension requests
+    processed highest-index-first so earlier indices stay valid.
     Returns the number of rows deleted.
     """
-    deleted = 0
-    for idx in sorted(row_indices, reverse=True):
+    if not row_indices:
+        return 0
+    try:
+        requests = [
+            {
+                "deleteDimension": {
+                    "range": {
+                        "sheetId": worksheet.id,
+                        "dimension": "ROWS",
+                        "startIndex": idx - 1,
+                        "endIndex": idx,
+                    }
+                }
+            }
+            for idx in sorted(row_indices, reverse=True)
+        ]
+        worksheet.spreadsheet.batch_update({"requests": requests})
+        return len(row_indices)
+    except Exception as e:
+        print(f"\033[93mWARN:\033[0m Google Sheets: failed to delete {len(row_indices)} rows: {e}")
+        return 0
+
+
+def archive_rows(main_ws: gspread.Worksheet, row_indices: list[int],
+                  row_data_list: list[dict],
+                  github_org: str, jira_base_url: str) -> int:
+    """Move rows from the main worksheet to an 'Archived' tab.
+
+    Creates the Archived tab if it doesn't exist. Appends rows in batch,
+    restores hyperlinks, then deletes from the main sheet.
+    Returns the number of rows archived.
+    """
+    if not row_indices or not row_data_list:
+        return 0
+
+    try:
+        spreadsheet = main_ws.spreadsheet
         try:
-            worksheet.delete_rows(idx)
-            deleted += 1
-        except Exception as e:
-            print(f"\033[93mWARN:\033[0m Google Sheets: failed to delete row {idx}: {e}")
-    return deleted
+            archive_ws = spreadsheet.worksheet("Archived")
+        except gspread.exceptions.WorksheetNotFound:
+            archive_ws = spreadsheet.add_worksheet("Archived", rows=1, cols=len(HEADER_ROW))
+            last_col = chr(ord("A") + len(HEADER_ROW) - 1)
+            archive_ws.update([HEADER_ROW], f"A1:{last_col}1", value_input_option="USER_ENTERED")
+
+        rows = [[row.get(col, "") for col in HEADER_ROW] for row in row_data_list]
+        archive_ws.append_rows(rows, value_input_option="USER_ENTERED")
+        refresh_links(archive_ws, github_org, jira_base_url)
+        delete_rows(main_ws, row_indices)
+        return len(row_data_list)
+    except Exception as e:
+        print(f"\033[93mWARN:\033[0m Google Sheets: failed to archive rows: {e}")
+        return 0
 
 
 def sort_by_updated_at(worksheet: gspread.Worksheet) -> None:
