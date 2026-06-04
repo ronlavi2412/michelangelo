@@ -16,20 +16,24 @@ One-way sync from GitHub (konveyor org) to Jira (MTA project) for the MIG-NET Fr
 ## Quick Start
 
 ```bash
-# 1. Set required environment variables
+# 1. Copy the example config and fill in your values
+cp config.example.json config.json
+# Edit config.json with your Jira URL, engineer mappings, etc.
+
+# 2. Set required environment variables
 export GITHUB_PAT=ghp_your_token_here                    # GitHub PAT (read:project + repo scopes)
 export ATLASSIAN_OAUTH_TOKEN=your_token_here              # Jira Cloud API token
-export JIRA_EMAIL=you@example.com                          # Jira account email
+export JIRA_EMAIL=you@example.com                         # Jira account email
 export GOOGLE_SERVICE_ACCOUNT_JSON=/path/to/sa-key.json   # Google service account key
 export GOOGLE_SHEET_ID=your_spreadsheet_id                # Google Sheet ID from URL
 
-# 2. Install dependencies
+# 3. Install dependencies
 pip install gspread google-auth
 
-# 3. Fetch GitHub data
+# 4. Fetch GitHub data
 python3 scripts/fetch-github-project-issues.py
 
-# 4. Sync to Jira (interactive - asks before creating tickets)
+# 5. Sync to Jira (interactive - asks before creating tickets)
 python3 scripts/sync-github-to-jira.py
 
 # Or preview without making changes

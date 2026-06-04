@@ -1,6 +1,6 @@
 ---
 name: github-jira-sync
-description: "One-way GitHub-to-Jira sync for team engineers's Konveyor/MTA work. Creates MTA tickets for untracked GitHub issues, syncs statuses, assigns engineers, and adds work to the Sprint. Always asks before creating new Jira tickets.\n\nTrigger phrases:\n- \"/sync\"\n- \"sync github to jira\"\n- \"sync konveyor work\"\n- \"github jira sync\""
+description: "One-way GitHub-to-Jira sync for Konveyor/MTA work. Creates MTA tickets for untracked GitHub issues, syncs statuses, assigns engineers, and adds work to the Sprint. Always asks before creating new Jira tickets.\n\nTrigger phrases:\n- \"/sync\"\n- \"sync github to jira\"\n- \"sync konveyor work\"\n- \"github jira sync\""
 model: sonnet
 ---
 
@@ -8,7 +8,7 @@ model: sonnet
 
 ## Purpose
 
-One-way sync from GitHub (konveyor org) to Jira (MTA project) for Alice Developer (@alice-dev) and Bob Engineer (@bob-eng). Creates Jira tickets for GitHub issues that have no tracker, detects existing Jira tickets linked in GitHub descriptions, syncs statuses, assigns engineers, and adds everything to the Sprint.
+One-way sync from GitHub (konveyor org) to Jira (MTA project) for team engineers configured in `config.json`. Creates Jira tickets for GitHub issues that have no tracker, detects existing Jira tickets linked in GitHub descriptions, syncs statuses, assigns engineers, and adds everything to the Sprint.
 
 **CRITICAL: Always ask the user before creating new Jira tickets.**
 
@@ -61,17 +61,14 @@ The sync script is **interactive** - it will display proposed new Jira tickets a
 
 ## Engineer Mapping
 
-| Engineer | GitHub | Jira accountId |
-|----------|--------|----------------|
-| Alice Developer | alice-dev | 000000:00000000-0000-0000-0000-000000000000 |
-| Bob Engineer | bob-eng | 000000:00000000-0000-0000-0000-000000000001 |
+Engineer mappings are defined in `config.json` under the `engineers` key. Each entry maps a GitHub username to a display name and Jira account ID.
 
 ## Jira Configuration
 
 - **Project**: MTA (Migration Toolkit for Applications)
 - **Issue Types**: Bug (10016), Story (10009)
 - **Sprint Field**: customfield_10020
-- **Sprint**: "MIG-NET-Frontend Sprint 1" (Apr 24 - May 14, 2026)
+- **Sprint**: Configured via `sprint_name` in `config.json`
 - **Sprint Board**: MTV board 11806 (cross-project sprint)
 
 ## Board Status Mapping
@@ -103,14 +100,14 @@ The sync script is **interactive** - it will display proposed new Jira tickets a
 
 ## Sprint Assignment
 
-The sprint "MIG-NET-Frontend Sprint 1" starts Apr 24, 2026. Once created in Jira:
+Once your sprint is created in Jira:
 1. Find the sprint ID from a Jira issue in that sprint
 2. Set `jira_sprint_id` in `data/sync/status-mapping.json`
 3. New tickets will automatically be assigned to the sprint
 
 ## De-duplication Strategy
 
-1. **Jira links in GitHub description**: Parse for MTA-xxx, MTV-xxx, OCPBUGS-xxx, Jira URLs (both your-org.atlassian.net and legacy legacy-jira.example.com)
+1. **Jira links in GitHub description**: Parse for MTA-xxx, MTV-xxx, OCPBUGS-xxx, and Jira Cloud URLs (*.atlassian.net)
 2. **mapping.json**: Exact match on GitHub URL
 3. **Jira JQL search**: `project = MTA AND summary ~ "[tackle2-ui#XXXX]"` or `labels = "github-sync"`
 4. **User confirmation**: Interactive approval for all new tickets

@@ -229,7 +229,7 @@ class TestFetchGraphQL:
     def test_jira_keys_extracted(self, fetch_mod, tmp_path):
         """Jira keys and URLs in issue body are extracted."""
         write_config(tmp_path)
-        body = "Related to MTA-123 and https://your-org.atlassian.net/browse/MTV-456"
+        body = "Related to MTA-123 and https://example.atlassian.net/browse/MTV-456"
         nodes = [_gql_item(1, body=body)]
         with patch("urllib.request.urlopen", side_effect=_mock_gh(_graphql_response(nodes))):
             fetch_mod.main()

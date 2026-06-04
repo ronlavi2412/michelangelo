@@ -1,10 +1,10 @@
 ---
 skill: sync
-description: Sync GitHub Konveyor issues to Jira MTA for team engineers
+description: Sync GitHub Konveyor issues to Jira MTA
 user-invocable: true
 ---
 
-Sync team engineers's GitHub Konveyor work to Jira MTA project. One-way sync (GitHub -> Jira).
+Sync GitHub Konveyor work to Jira MTA project. One-way sync (GitHub -> Jira).
 
 ## Usage
 
@@ -17,7 +17,7 @@ Sync team engineers's GitHub Konveyor work to Jira MTA project. One-way sync (Gi
 
 Runs two Python scripts sequentially:
 
-1. **`scripts/fetch-github-project-issues.py`** - Fetches GitHub Projects v2 board data (statuses, sprints, assignees) for @alice-dev and @bob-eng across 7 konveyor repos
+1. **`scripts/fetch-github-project-issues.py`** - Fetches GitHub Projects v2 board data (statuses, sprints, assignees) for configured engineers across konveyor repos
 2. **`scripts/sync-github-to-jira.py`** - Syncs to Jira MTA via REST API:
    - Detects existing Jira tickets linked in GitHub descriptions (QE-reported bugs)
    - Assigns configured engineers to those existing tickets

@@ -71,7 +71,7 @@ class TestLinkedItems:
         assert len(jira.edits) == 1
         key, fields = jira.edits[0]
         assert key == "MTA-100"
-        assert fields["assignee"]["accountId"] == "acc-scott"
+        assert fields["assignee"]["accountId"] == "acc-alice"
 
         assert len(sheets.appended) == 1
         assert sheets.appended[0][1] == "MTA-100"
@@ -105,7 +105,7 @@ class TestLinkedItems:
         SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
-        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-scott")
+        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-alice")
         jira.issues["MTA-100"]["fields"]["customfield_10028"] = 13
 
         with patch("urllib.request.urlopen", side_effect=jira.handle):
@@ -141,7 +141,7 @@ class TestLinkedItems:
         SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
-        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-scott",
+        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-alice",
                        priority="Major")
 
         with patch("urllib.request.urlopen", side_effect=jira.handle):
@@ -159,7 +159,7 @@ class TestLinkedItems:
         SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
-        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-scott",
+        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-alice",
                        priority="Minor")
 
         with patch("urllib.request.urlopen", side_effect=jira.handle):
@@ -176,7 +176,7 @@ class TestLinkedItems:
         SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
-        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-scott")
+        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-alice")
 
         with patch("urllib.request.urlopen", side_effect=jira.handle):
             sync_mod.main()
@@ -210,7 +210,7 @@ class TestLinkedItems:
         SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
-        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-scott",
+        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-alice",
                        fix_versions=["MTA 7.0.0"])
 
         with patch("urllib.request.urlopen", side_effect=jira.handle):
@@ -443,7 +443,7 @@ class TestNewItems:
         fields = jira.created[0]["fields"]
         assert "New feature request" in fields["summary"]
         assert fields["project"]["key"] == "MTA"
-        assert fields["assignee"]["accountId"] == "acc-scott"
+        assert fields["assignee"]["accountId"] == "acc-alice"
         assert "github-sync" in fields["labels"]
         assert fields["components"] == [{"name": "UI"}]
 
@@ -1224,7 +1224,7 @@ class TestFieldAudit:
         ])
 
         jira = JiraAPIMock()
-        jira.add_issue("MTA-200", status="In Progress", assignee_id="acc-scott",
+        jira.add_issue("MTA-200", status="In Progress", assignee_id="acc-alice",
                        priority="Major", story_points=5,
                        fix_versions=["MTA 8.2.0"],
                        labels=["github-sync", "konveyor"],
@@ -1250,7 +1250,7 @@ class TestFieldAudit:
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-200", status="In Progress",
-                       assignee_id="acc-radek",
+                       assignee_id="acc-bob",
                        labels=["github-sync", "konveyor"],
                        components=["UI"])
 
@@ -1422,7 +1422,7 @@ class TestFieldAudit:
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-200", status="In Progress",
-                       assignee_id="acc-radek",
+                       assignee_id="acc-bob",
                        priority="Minor", story_points=99,
                        fix_versions=[],
                        labels=[], components=[])
@@ -1451,7 +1451,7 @@ class TestSprintColumns:
         sheets = SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
-        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-scott",
+        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-alice",
                        sprint_names=["Sprint 16", "Sprint 17"])
 
         with patch("urllib.request.urlopen", side_effect=jira.handle):
@@ -1613,7 +1613,7 @@ class TestSprintAssignment:
         sheets = SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
-        jira.add_issue("MTA-100", status="New", assignee_id="acc-scott")
+        jira.add_issue("MTA-100", status="New", assignee_id="acc-alice")
         jira.add_board_sprint(9001, "MIG-NET-Frontend Sprint 1")
 
         with patch("urllib.request.urlopen", side_effect=jira.handle):
@@ -1633,7 +1633,7 @@ class TestSprintAssignment:
         SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
-        jira.add_issue("MTA-100", status="New", assignee_id="acc-scott",
+        jira.add_issue("MTA-100", status="New", assignee_id="acc-alice",
                        sprint_names=["MIG-NET-Frontend Sprint 1"])
         jira.add_board_sprint(9002, "MIG-NET-Frontend Sprint 2")
 

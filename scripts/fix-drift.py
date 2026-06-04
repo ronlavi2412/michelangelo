@@ -1,49 +1,69 @@
 #!/usr/bin/env python3
-"""Fix field drift for MTA-6858: update assignee and story points."""
+"""Fix field drift and status mismatches detected by sync.
 
+Reads a list of fixes from data/sync/drift-fixes.json and applies them
+via the Jira REST API.  Each fix specifies a Jira key, the fields to set,
+and an optional comment.
+
+Example drift-fixes.json:
+
+    [
+      {
+        "key": "MTA-1234",
+        "fields": {"assignee": {"accountId": "000000:0000-..."}},
+        "comment": "GitHub Sync: reassigned (drift fix)"
+      },
+      {
+        "key": "MTA-5678",
+        "transition_to": "In Progress",
+        "comment": "GitHub Sync: status corrected (drift fix)"
+      }
+    ]
+"""
+
+import base64
 import json
 import os
 import sys
 import urllib.request
 from pathlib import Path
 
-# Allow importing sibling modules
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_FILE = PROJECT_ROOT / "config.json"
+DRIFT_FILE = PROJECT_ROOT / "data" / "sync" / "drift-fixes.json"
 
-# Load config
+RED = "\033[91m"
+YELLOW = "\033[93m"
+BOLD = "\033[1m"
+RESET = "\033[0m"
+
 with open(CONFIG_FILE) as f:
     config = json.load(f)
 
-# Jira config
 jira_config = config["jira"]
 JIRA_API = f"{jira_config['base_url']}/rest/api/3"
 
-# Load credentials
 token = os.environ.get("ATLASSIAN_OAUTH_TOKEN", "")
 email = os.environ.get("JIRA_EMAIL", "")
 
 if not token or not email:
-    print("ERROR: ATLASSIAN_OAUTH_TOKEN and JIRA_EMAIL must be set")
+    print(f"{RED}ERROR:{RESET} ATLASSIAN_OAUTH_TOKEN and JIRA_EMAIL must be set")
     sys.exit(1)
 
+AUTH = base64.b64encode(f"{email}:{token}".encode()).decode()
+
+
 def jira_request(path: str, method: str = "GET", data: dict | None = None) -> dict | None:
-    """Make an authenticated Jira REST API request."""
     url = f"{JIRA_API}/{path}"
     headers = {
         "Accept": "application/json",
         "Content-Type": "application/json",
+        "Authorization": f"Basic {AUTH}",
     }
-
-    import base64
-    auth = base64.b64encode(f"{email}:{token}".encode()).decode()
-    headers["Authorization"] = f"Basic {auth}"
-
     body = json.dumps(data).encode() if data else None
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
-
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             content = resp.read().decode()
@@ -52,23 +72,92 @@ def jira_request(path: str, method: str = "GET", data: dict | None = None) -> di
         body_text = e.read().decode() if e.fp else ""
         raise RuntimeError(f"Jira API {e.code} {method} {path}: {body_text[:300]}") from e
 
-# Fix MTA-6858
-issue_key = "MTA-6858"
-radek_account_id = "000000:00000000-0000-0000-0000-000000000001"
-story_points_field = jira_config.get("story_points_field", "customfield_10028")
 
-fields = {
-    "assignee": {"accountId": radek_account_id},
-    story_points_field: 8
-}
+def add_comment(key: str, body: str) -> None:
+    try:
+        jira_request(f"issue/{key}/comment", method="POST", data={
+            "body": {
+                "type": "doc",
+                "version": 1,
+                "content": [{"type": "paragraph", "content": [{"type": "text", "text": body}]}],
+            }
+        })
+    except RuntimeError as e:
+        print(f"  {YELLOW}WARN:{RESET} Failed to add comment to {key}: {e}")
 
-print(f"Updating {issue_key}...")
-print(f"  - Assignee: Bob Engineer ({radek_account_id})")
-print("  - Story Points: 8")
 
-try:
-    jira_request(f"issue/{issue_key}", method="PUT", data={"fields": fields})
-    print(f"\033[92mSUCCESS:\033[0m {issue_key} updated")
-except RuntimeError as e:
-    print(f"\033[91mERROR:\033[0m {e}")
-    sys.exit(1)
+def edit_fields(key: str, fields: dict) -> bool:
+    try:
+        jira_request(f"issue/{key}", method="PUT", data={"fields": fields})
+        return True
+    except RuntimeError as e:
+        print(f"  {RED}ERROR:{RESET} {e}")
+        return False
+
+
+def transition_to(key: str, target_status: str) -> bool:
+    result = jira_request(f"issue/{key}/transitions")
+    if not result:
+        print(f"  {RED}ERROR:{RESET} Could not fetch transitions for {key}")
+        return False
+    for t in result.get("transitions", []):
+        if t["to"]["name"] == target_status:
+            try:
+                jira_request(f"issue/{key}/transitions", method="POST",
+                             data={"transition": {"id": t["id"]}})
+                return True
+            except RuntimeError as e:
+                print(f"  {RED}ERROR:{RESET} {e}")
+                return False
+    available = [f"{t['to']['name']} (id={t['id']})" for t in result.get("transitions", [])]
+    print(f"  {RED}ERROR:{RESET} No transition to '{target_status}' available. Options: {available}")
+    return False
+
+
+def main() -> None:
+    drift_path = Path(sys.argv[1]) if len(sys.argv) > 1 else DRIFT_FILE
+    if not drift_path.exists():
+        print(f"{RED}ERROR:{RESET} No drift fixes file found: {drift_path}")
+        print("Create it with a JSON array of fixes (see --help or script docstring)")
+        sys.exit(1)
+
+    with open(drift_path) as f:
+        fixes = json.load(f)
+
+    if not fixes:
+        print("No drift fixes to apply.")
+        return
+
+    errors = 0
+    total = len(fixes)
+    print(f"{BOLD}--- Applying {total} drift fix(es) ---{RESET}")
+
+    for fix in fixes:
+        key = fix["key"]
+        fields = fix.get("fields")
+        target_status = fix.get("transition_to")
+        comment = fix.get("comment")
+
+        if fields:
+            print(f"{key}: updating fields {list(fields.keys())}")
+            if not edit_fields(key, fields):
+                errors += 1
+                continue
+
+        if target_status:
+            print(f"{key}: transitioning to {target_status}")
+            if not transition_to(key, target_status):
+                errors += 1
+                continue
+
+        if comment:
+            add_comment(key, comment)
+
+    print(f"\n{BOLD}=== DONE: {total - errors}/{total} fixes applied ==={RESET}")
+    if errors:
+        print(f"{RED}{errors} fix(es) failed — see errors above{RESET}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

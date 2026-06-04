@@ -446,17 +446,25 @@ def extract_jira_sprint(item: dict, config: dict) -> str:
     return sprints[-1].get("name", "") if sprints else ""
 
 
-def categorize_items(items: list[dict], sheet_rows: list[dict], config: dict) -> dict:
-    """Categorize items into: tracked, linked, new."""
+def categorize_items(items: list[dict], sheet_rows: list[dict],
+                     config: dict, archived_ids: set[str] | None = None) -> dict:
+    """Categorize items into: tracked, linked, new.
+
+    Items already in the Archived tab are silently skipped.
+    """
     categories = {
         "tracked": [],    # Already in Google Sheet
         "linked": [],     # Has Jira key in GH description (not yet tracked)
         "new": [],        # No Jira ticket found
     }
+    _archived = archived_ids or set()
 
     for item in items:
         repo_short = item["repo"].split("/")[1]
         github_id = f"{repo_short}#{item['number']}"
+
+        if github_id in _archived:
+            continue
 
         sheet_row = google_sheets.find_by_github_id(sheet_rows, github_id)
         if sheet_row:
@@ -1225,6 +1233,47 @@ def process_duplicate_cleanup(
     return actions, removed
 
 
+def process_archive_closed(
+    sheet_rows: list[dict],
+    config: dict,
+    dry_run: bool,
+) -> tuple[list[str], int]:
+    """Move closed rows from the main sheet to an 'Archived' tab.
+
+    Returns (action_lines, archived_count).
+    """
+    actions = []
+
+    closed_rows = []
+    for idx, row in enumerate(sheet_rows):
+        if row.get("jira_issue_status", "") == "Closed":
+            closed_rows.append((idx + 2, row))  # +2: header + 0-based to 1-based
+
+    if not closed_rows:
+        return actions, 0
+
+    row_indices = [r[0] for r in closed_rows]
+    row_data = [r[1] for r in closed_rows]
+
+    for row in row_data:
+        jira_key = row.get("jira_issue_id", "")
+        gid = row.get("github_issue_id", "")
+        actions.append(f"  {GREEN}ARCHIVED{RESET} {jira_key} ({gid})")
+
+    if not dry_run:
+        github_org = config.get("github", {}).get("org", "")
+        archived = google_sheets.archive_rows(
+            _sheets_ws, row_indices, row_data, github_org, JIRA_BASE,
+        )
+        if archived:
+            gids = {r.get("github_issue_id") for r in row_data}
+            sheet_rows[:] = [r for r in sheet_rows if r.get("github_issue_id", "") not in gids]
+
+    count = len(closed_rows)
+    actions.append(f"  Archive: {count} closed issues moved to Archived tab")
+    return actions, count
+
+
 def audit_tracked_fields(items: list[dict], config: dict) -> tuple[list[str], int, int]:
     """Audit Jira fields on tracked items against GitHub-derived expected values.
 
@@ -1489,12 +1538,13 @@ def main():
     google_sheets.ensure_header(_sheets_ws, github_org=config["github"]["org"],
                                     jira_base_url=JIRA_BASE)
     _sheets_rows = google_sheets.read_all_rows(_sheets_ws)
-    print(f"Google Sheets: loaded {len(_sheets_rows)} tracked pairs")
+    archived_ids = google_sheets.load_archived_ids(_sheets_ws)
+    print(f"Google Sheets: loaded {len(_sheets_rows)} tracked pairs, {len(archived_ids)} archived")
     print()
 
     # Categorize
     print(f"{BLUE}Categorizing items...{RESET}")
-    categories = categorize_items(items, _sheets_rows, config)
+    categories = categorize_items(items, _sheets_rows, config, archived_ids)
 
     print(f"  Tracked (in Google Sheet): {len(categories['tracked'])}")
     print(f"  Linked (Jira key in GH description): {len(categories['linked'])}")
@@ -1566,6 +1616,18 @@ def main():
             print(a)
     else:
         print(f"  {GREEN}No closed duplicates{RESET}")
+    print()
+
+    # Archive remaining closed rows to a separate tab
+    archived_count = 0
+    print(f"{BOLD}--- Archive Closed ---{RESET}")
+    archive_actions, archived_count = process_archive_closed(_sheets_rows, config, DRY_RUN)
+    if archive_actions:
+        all_actions.extend(archive_actions)
+        for a in archive_actions:
+            print(a)
+    else:
+        print(f"  {GREEN}No closed issues to archive{RESET}")
     print()
 
     # Update Google Sheet rows for all tracked items
@@ -1669,6 +1731,8 @@ def main():
         print(f"  Orphans closed: {orphan_closed}")
     if dup_removed:
         print(f"  Duplicates removed: {dup_removed}")
+    if archived_count:
+        print(f"  Archived (closed): {archived_count}")
     print(f"  Jira board: {jira_cfg.get('board_id', 'n/a')}")
 
 

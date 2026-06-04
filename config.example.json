@@ -19,7 +19,7 @@
     "project": "MTA",
     "github_issue_field": null,
     "sprint_field": "customfield_10020",
-    "sprint_name": "MIG-NET-Frontend Sprint 1",
+    "sprint_name": "Your Sprint Name",
     "sprint_id": null,
     "github_sprint_base": 17,
     "board_id": 11806,
@@ -68,13 +68,9 @@
     }
   },
   "engineers": {
-    "alice-dev": {
-      "name": "Alice Developer",
+    "octocat": {
+      "name": "Example User",
       "jira_account_id": "000000:00000000-0000-0000-0000-000000000000"
-    },
-    "bob-eng": {
-      "name": "Bob Engineer",
-      "jira_account_id": "000000:00000000-0000-0000-0000-000000000001"
     }
   }
 }

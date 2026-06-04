@@ -1,7 +1,9 @@
 __pycache__/
 *.pyc
+config.json
 data/sync/github-project-issues.json
 data/sync/mapping.json
+data/sync/drift-fixes.json
 data/sync/preview-*.md
 
 # Python packaging

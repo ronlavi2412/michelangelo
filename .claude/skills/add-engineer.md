@@ -15,8 +15,8 @@ Add a new engineer to `config.json` so their GitHub issues are synced to Jira.
 
 ## What's Needed
 
-- **GitHub username** - their GitHub login (e.g., `alice-dev`)
-- **Full name** - display name (e.g., `Alice Developer`)
+- **GitHub username** - their GitHub login (e.g., `octocat`)
+- **Full name** - display name (e.g., `Example User`)
 - **Jira account ID** - their Atlassian account ID (e.g., `000000:00000000-0000-0000-0000-000000000000`)
 
 To find a Jira account ID: look at any Jira ticket assigned to them, use the Jira REST API, or check the browser network tab when viewing their profile.

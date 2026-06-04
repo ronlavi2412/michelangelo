@@ -316,10 +316,10 @@ def write_config(tmp_path):
             },
         },
         "engineers": {
-            "alice-dev": {"name": "Alice Developer", "jira_account_id": "acc-scott"},
+            "alice-dev": {"name": "Alice Developer", "jira_account_id": "acc-alice"},
             "bob-eng": {
                 "name": "Bob Engineer",
-                "jira_account_id": "acc-radek",
+                "jira_account_id": "acc-bob",
             },
         },
     }

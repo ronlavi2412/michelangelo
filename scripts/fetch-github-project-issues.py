@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Fetch GitHub Issues for team engineers from Konveyor Repos
+Fetch GitHub Issues from Konveyor Repos
 
-Collects open issues assigned to alice-dev (Scott) and bob-eng (Radek)
-across Konveyor repositories. Attempts GitHub Projects v2 GraphQL query
-first (requires read:project PAT scope), falls back to REST search.
+Collects open issues assigned to configured engineers across Konveyor
+repositories. Attempts GitHub Projects v2 GraphQL query first (requires
+read:project PAT scope), falls back to REST search.
 
 Output: data/sync/github-project-issues.json
 
@@ -33,8 +33,7 @@ OUTPUT_FILE = OUTPUT_DIR / "github-project-issues.json"
 # Jira reference patterns (both old server and new cloud URLs)
 JIRA_KEY_PATTERN = re.compile(r"\b(MTA|MTV|OCPBUGS|CNV)-\d+\b")
 JIRA_URL_PATTERNS = [
-    re.compile(r"https://your-org\.atlassian\.net/browse/([\w]+-\d+)"),
-    re.compile(r"https://legacy-jira\.example\.com/browse/([\w]+-\d+)"),
+    re.compile(r"https://[\w-]+\.atlassian\.net/browse/([\w]+-\d+)"),
 ]
 
 
