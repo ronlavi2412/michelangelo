@@ -1235,11 +1235,12 @@ class TestFieldAudit:
 
         output = capsys.readouterr().out
         assert "DRIFT" not in output
+        assert "FIXED" not in output
         assert "Field audit:" in output
-        assert "0 with drift" in output
+        assert "0 fixed" in output
 
     def test_assignee_drift(self, sync_mod, tmp_path, monkeypatch, capsys):
-        """Detects when Jira assignee differs from GitHub engineer."""
+        """Auto-fixes when Jira assignee differs from GitHub engineer."""
         write_config(tmp_path)
         write_github_data(tmp_path, [
             github_item(1, board_status="\U0001f3d7 In progress"),
@@ -1258,12 +1259,12 @@ class TestFieldAudit:
             sync_mod.main()
 
         output = capsys.readouterr().out
-        assert "DRIFT" in output
+        assert "FIXED" in output
         assert "assignee" in output
         assert "Alice Developer" in output
 
     def test_priority_drift(self, sync_mod, tmp_path, monkeypatch, capsys):
-        """Detects when Jira priority differs from GitHub priority mapping."""
+        """Auto-fixes when Jira priority differs from GitHub priority mapping."""
         write_config(tmp_path)
         write_github_data(tmp_path, [
             github_item(1, board_status="\U0001f3d7 In progress",
@@ -1283,12 +1284,12 @@ class TestFieldAudit:
             sync_mod.main()
 
         output = capsys.readouterr().out
-        assert "DRIFT" in output
+        assert "FIXED" in output
         assert "priority" in output
         assert "Major" in output
 
     def test_story_points_drift(self, sync_mod, tmp_path, monkeypatch, capsys):
-        """Detects when Jira story points differ from GitHub size mapping."""
+        """Auto-fixes when Jira story points differ from GitHub size mapping."""
         write_config(tmp_path)
         write_github_data(tmp_path, [
             github_item(1, board_status="\U0001f3d7 In progress",
@@ -1308,12 +1309,12 @@ class TestFieldAudit:
             sync_mod.main()
 
         output = capsys.readouterr().out
-        assert "DRIFT" in output
+        assert "FIXED" in output
         assert "story_points" in output
         assert "expected 8" in output
 
     def test_fix_version_drift(self, sync_mod, tmp_path, monkeypatch, capsys):
-        """Detects when Jira fixVersion doesn't match GitHub milestone mapping."""
+        """Auto-fixes when Jira fixVersion doesn't match GitHub milestone mapping."""
         write_config(tmp_path)
         write_github_data(tmp_path, [
             github_item(1, board_status="\U0001f3d7 In progress",
@@ -1333,12 +1334,12 @@ class TestFieldAudit:
             sync_mod.main()
 
         output = capsys.readouterr().out
-        assert "DRIFT" in output
+        assert "FIXED" in output
         assert "fixVersion" in output
         assert "MTA 8.2.0" in output
 
     def test_labels_drift(self, sync_mod, tmp_path, monkeypatch, capsys):
-        """Detects when expected labels are missing from Jira."""
+        """Auto-fixes when expected labels are missing from Jira."""
         write_config(tmp_path)
         write_github_data(tmp_path, [
             github_item(1, board_status="\U0001f3d7 In progress"),
@@ -1356,12 +1357,12 @@ class TestFieldAudit:
             sync_mod.main()
 
         output = capsys.readouterr().out
-        assert "DRIFT" in output
+        assert "FIXED" in output
         assert "labels" in output
         assert "konveyor" in output
 
     def test_components_drift(self, sync_mod, tmp_path, monkeypatch, capsys):
-        """Detects when expected components are missing from Jira."""
+        """Auto-fixes when expected components are missing from Jira."""
         write_config(tmp_path)
         write_github_data(tmp_path, [
             github_item(1, board_status="\U0001f3d7 In progress"),
@@ -1379,7 +1380,7 @@ class TestFieldAudit:
             sync_mod.main()
 
         output = capsys.readouterr().out
-        assert "DRIFT" in output
+        assert "FIXED" in output
         assert "components" in output
         assert "UI" in output
 
@@ -1409,7 +1410,7 @@ class TestFieldAudit:
         assert "fixVersion" not in output.split("Field Audit")[1] if "Field Audit" in output else True
 
     def test_multiple_drifts_on_same_item(self, sync_mod, tmp_path, monkeypatch, capsys):
-        """Multiple field mismatches on one item produce multiple DRIFT lines."""
+        """Multiple field mismatches on one item produce multiple FIXED lines."""
         write_config(tmp_path)
         write_github_data(tmp_path, [
             github_item(1, board_status="\U0001f3d7 In progress",
@@ -1431,8 +1432,8 @@ class TestFieldAudit:
             sync_mod.main()
 
         output = capsys.readouterr().out
-        drift_lines = [l for l in output.splitlines() if "DRIFT" in l]
-        assert len(drift_lines) >= 4
+        fixed_lines = [l for l in output.splitlines() if "FIXED" in l]
+        assert len(fixed_lines) >= 4
 
 
 # ---------------------------------------------------------------------------
@@ -1941,10 +1942,8 @@ class TestJiraComments:
         with patch("urllib.request.urlopen", side_effect=jira.handle):
             sync_mod.main()
 
-        comment_keys = [k for k, _ in jira.comments]
-        assert "MTA-301" in comment_keys
-        comment_body = next(b for k, b in jira.comments if k == "MTA-301")
-        assert "linked as child of MTA-300" in str(comment_body)
+        comment_bodies = [str(b) for k, b in jira.comments if k == "MTA-301"]
+        assert any("linked as child of MTA-300" in body for body in comment_bodies)
 
     def test_no_comments_in_dry_run(self, sync_mod, tmp_path, monkeypatch):
         """Dry-run mode does not add any Jira comments."""

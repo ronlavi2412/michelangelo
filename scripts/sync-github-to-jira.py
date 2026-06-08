@@ -1274,10 +1274,11 @@ def process_archive_closed(
     return actions, count
 
 
-def audit_tracked_fields(items: list[dict], config: dict) -> tuple[list[str], int, int]:
-    """Audit Jira fields on tracked items against GitHub-derived expected values.
+def audit_tracked_fields(items: list[dict], config: dict,
+                         dry_run: bool = False) -> tuple[list[str], int, int, int]:
+    """Audit Jira fields on tracked items and auto-correct drift.
 
-    Returns (action_lines, items_with_drift, total_mismatches).
+    Returns (action_lines, items_with_drift, total_mismatches, fixed_count).
     """
     actions = []
     engineers = config.get("engineers", {})
@@ -1287,6 +1288,7 @@ def audit_tracked_fields(items: list[dict], config: dict) -> tuple[list[str], in
     expected_components = set(jira_cfg.get("components", []))
     drift_items = 0
     total_mismatches = 0
+    fixed_count = 0
 
     account_id_to_name = {}
     for info in engineers.values():
@@ -1308,6 +1310,7 @@ def audit_tracked_fields(items: list[dict], config: dict) -> tuple[list[str], in
             jira_fields = issue.get("fields", {})
 
         mismatches = []
+        fix_fields: dict = {}
 
         eng_login = item["assignees"][0] if item.get("assignees") else None
         eng_info = engineers.get(eng_login, {})
@@ -1318,12 +1321,14 @@ def audit_tracked_fields(items: list[dict], config: dict) -> tuple[list[str], in
                 expected_name = eng_info.get("name", expected_assignee)
                 actual_name = account_id_to_name.get(actual_assignee, "unassigned")
                 mismatches.append(f"assignee: expected {expected_name}, got {actual_name}")
+                fix_fields["assignee"] = {"accountId": expected_assignee}
 
         expected_priority = resolve_priority(item, config)
         if expected_priority:
             actual_priority = (jira_fields.get("priority") or {}).get("name")
             if actual_priority != expected_priority:
                 mismatches.append(f"priority: expected {expected_priority}, got {actual_priority}")
+                fix_fields["priority"] = {"name": expected_priority}
 
         expected_sp = resolve_story_points(item, config)
         if expected_sp is not None:
@@ -1332,12 +1337,14 @@ def audit_tracked_fields(items: list[dict], config: dict) -> tuple[list[str], in
                 actual_sp = int(actual_sp)
             if actual_sp != expected_sp:
                 mismatches.append(f"story_points: expected {expected_sp}, got {actual_sp}")
+                fix_fields[sp_field] = expected_sp
 
         expected_fv = resolve_fix_version(item, config)
         if expected_fv:
             actual_versions = [v.get("name") for v in (jira_fields.get("fixVersions") or [])]
             if expected_fv not in actual_versions:
                 mismatches.append(f"fixVersion: expected {expected_fv}, got {actual_versions}")
+                fix_fields["fixVersions"] = [{"name": expected_fv}]
 
         actual_labels = {
             lb.get("name", "") if isinstance(lb, dict) else lb
@@ -1346,24 +1353,42 @@ def audit_tracked_fields(items: list[dict], config: dict) -> tuple[list[str], in
         if not expected_labels.issubset(actual_labels):
             missing = expected_labels - actual_labels
             mismatches.append(f"labels: missing {missing}")
+            fix_fields["labels"] = sorted(actual_labels | expected_labels)
 
         actual_components = {c.get("name") for c in (jira_fields.get("components") or [])}
         if expected_components and not expected_components.issubset(actual_components):
             missing = expected_components - actual_components
             mismatches.append(f"components: missing {missing}")
+            fix_fields["components"] = [{"name": c} for c in sorted(actual_components | expected_components)]
 
         if mismatches:
             drift_items += 1
             total_mismatches += len(mismatches)
-            for m in mismatches:
-                actions.append(f"  {YELLOW}DRIFT{RESET} {jira_key}: {m}")
+
+            if dry_run:
+                for m in mismatches:
+                    actions.append(f"  {YELLOW}DRIFT{RESET} {jira_key}: {m}")
+            elif jira_edit_issue(jira_key, fix_fields):
+                fixed_count += 1
+                fixed_fields = ", ".join(m.split(":")[0] for m in mismatches)
+                jira_add_comment(jira_key, f"GitHub Sync: corrected {fixed_fields} (drift fix)")
+                for m in mismatches:
+                    actions.append(f"  {GREEN}FIXED{RESET} {jira_key}: {m}")
+            else:
+                for m in mismatches:
+                    actions.append(f"  {RED}FAILED{RESET} {jira_key}: {m}")
 
     in_sync = len([i for i in items if i.get("_jira_key")]) - drift_items
-    actions.append(
-        f"  Field audit: {in_sync} in-sync, {drift_items} with drift"
-        + (f" ({total_mismatches} fields)" if drift_items else "")
-    )
-    return actions, drift_items, total_mismatches
+    if dry_run:
+        summary = f"  Field audit: {in_sync} in-sync, {drift_items} with drift"
+    else:
+        summary = f"  Field audit: {in_sync} in-sync, {fixed_count} fixed"
+        if drift_items - fixed_count > 0:
+            summary += f", {drift_items - fixed_count} failed"
+    if total_mismatches:
+        summary += f" ({total_mismatches} fields)"
+    actions.append(summary)
+    return actions, drift_items, total_mismatches, fixed_count
 
 
 def process_sprint_audit(config: dict, gh_items: list[dict],
@@ -1580,7 +1605,9 @@ def main():
     drift_count = 0
     if categories["tracked"]:
         print(f"{BOLD}--- Field Audit (Tracked Items) ---{RESET}")
-        audit_actions, drift_count, _ = audit_tracked_fields(categories["tracked"], config)
+        audit_actions, drift_count, _, drift_fixed = audit_tracked_fields(
+            categories["tracked"], config, dry_run=DRY_RUN
+        )
         all_actions.extend(audit_actions)
         for a in audit_actions:
             print(a)
@@ -1726,7 +1753,10 @@ def main():
     print(f"  New tickets created: {created_count}")
     print(f"  Skipped (user declined): {skipped_count}")
     if drift_count:
-        print(f"  Field drift detected: {drift_count} items")
+        if DRY_RUN:
+            print(f"  Field drift detected: {drift_count} items")
+        else:
+            print(f"  Field drift fixed: {drift_fixed}/{drift_count} items")
     if orphan_closed:
         print(f"  Orphans closed: {orphan_closed}")
     if dup_removed:
