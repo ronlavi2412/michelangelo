@@ -180,7 +180,9 @@ def jira_create_issue(project: str, issue_type: str, summary: str,
                       components: list[str] | None = None,
                       story_points: int | None = None,
                       priority: str | None = None,
-                      fix_version: str | None = None) -> dict | None:
+                      fix_version: str | None = None,
+                      activity_type: str | None = None,
+                      qa_contact_id: str | None = None) -> dict | None:
     """Create a new Jira issue."""
     fields = {
         "project": {"key": project},
@@ -210,6 +212,12 @@ def jira_create_issue(project: str, issue_type: str, summary: str,
         fields["priority"] = {"name": priority}
     if fix_version:
         fields["fixVersions"] = [{"name": fix_version}]
+    if activity_type:
+        at_field = _sync_config.get("jira", {}).get("activity_type_field", "customfield_10464")
+        fields[at_field] = {"value": activity_type}
+    if qa_contact_id:
+        qc_field = _sync_config.get("jira", {}).get("qa_contact_field", "customfield_10470")
+        fields[qc_field] = {"accountId": qa_contact_id}
 
     return jira_request("issue", method="POST", data={"fields": fields})
 
@@ -292,9 +300,12 @@ def verify_created_issue(key: str, expected: dict) -> list[str]:
 
     Returns a list of mismatch descriptions (empty = all good).
     """
+    at_field = _sync_config.get("jira", {}).get("activity_type_field", "customfield_10464")
+    qc_field = _sync_config.get("jira", {}).get("qa_contact_field", "customfield_10470")
     fields_to_fetch = ["summary", "issuetype", "assignee", "priority",
                        "labels", "components", "fixVersions",
-                       _sync_config.get("jira", {}).get("story_points_field", "customfield_10028")]
+                       _sync_config.get("jira", {}).get("story_points_field", "customfield_10028"),
+                       at_field, qc_field]
     issue = jira_get_issue(key, fields_to_fetch)
     if not issue:
         return [f"could not fetch {key} for verification"]
@@ -332,6 +343,16 @@ def verify_created_issue(key: str, expected: dict) -> list[str]:
     actual_components = {c.get("name") for c in (f.get("components") or [])}
     if expected_components and not expected_components.issubset(actual_components):
         mismatches.append(f"components: expected {expected_components}, got {actual_components}")
+
+    if expected.get("activity_type"):
+        actual = (f.get(at_field) or {}).get("value")
+        if actual != expected["activity_type"]:
+            mismatches.append(f"activity_type: expected {expected['activity_type']}, got {actual}")
+
+    if expected.get("qa_contact_id"):
+        actual = (f.get(qc_field) or {}).get("accountId")
+        if actual != expected["qa_contact_id"]:
+            mismatches.append(f"qa_contact: expected {expected['qa_contact_id']}, got {actual}")
 
     return mismatches
 
@@ -373,6 +394,19 @@ def resolve_fix_version(item: dict, config: dict) -> str | None:
     return config.get("jira", {}).get("milestone_to_fix_version", {}).get(milestone)
 
 
+def resolve_activity_type(item: dict, config: dict) -> str | None:
+    """Infer Jira Activity Type from GitHub labels and issue type via config."""
+    mapping = config.get("jira", {}).get("activity_type_mapping")
+    if not mapping:
+        return None
+    labels = {lb.lower() for lb in (item.get("labels") or [])}
+    if any("cve" in lb for lb in labels):
+        return mapping.get("cve")
+    if item.get("suggested_jira_type") == "Bug":
+        return mapping.get("bug")
+    return mapping.get("default")
+
+
 def resolve_jira_sprint_name(item: dict, config: dict) -> str | None:
     """Map a GitHub sprint name to the corresponding Jira sprint name via offset."""
     gh_sprint = item.get("sprint")
@@ -401,6 +435,25 @@ def resolve_jira_sprint_name(item: dict, config: dict) -> str | None:
         return None
 
     return f"{prefix}{jira_num}"
+
+
+def resolve_assignee_and_qa(item: dict, engineers: dict) -> tuple[str | None, str | None, str | None]:
+    """Determine Jira assignee and QA Contact based on engineer role.
+
+    Returns (assignee_id, qa_contact_id, eng_name).
+    """
+    eng_login = item["assignees"][0] if item.get("assignees") else None
+    eng_info = engineers.get(eng_login, {})
+    eng_name = eng_info.get("name", eng_login or "unassigned")
+    account_id = eng_info.get("jira_account_id")
+
+    if not account_id:
+        return None, None, eng_name
+
+    if eng_info.get("role") == "qa" and item.get("suggested_jira_type") == "Bug":
+        return None, account_id, eng_name
+
+    return account_id, None, eng_name
 
 
 _sprint_id_cache: dict[str, int | None] = {}
@@ -488,11 +541,13 @@ def process_linked_items(items: list[dict], config: dict,
     engineers = config.get("engineers", {})
     jira_cfg = config.get("jira", {})
     sp_field = jira_cfg.get("story_points_field", "customfield_10028")
+    at_field = jira_cfg.get("activity_type_field", "customfield_10464")
 
     for item in items:
         for jira_key in item["linked_jira_keys"]:
             # Get current issue state
-            issue = jira_get_issue(jira_key, ["summary", "status", "assignee", "customfield_10020", sp_field, "priority", "fixVersions"])
+            qc_field_name = jira_cfg.get("qa_contact_field", "customfield_10470")
+            issue = jira_get_issue(jira_key, ["summary", "status", "assignee", "customfield_10020", sp_field, "priority", "fixVersions", at_field, qc_field_name])
             if not issue:
                 actions.append(f"  {YELLOW}SKIP{RESET} {jira_key} (not found in Jira)")
                 continue
@@ -506,11 +561,9 @@ def process_linked_items(items: list[dict], config: dict,
             jira_sprint_name = jira_sprints[-1].get("name", "") if jira_sprints else ""
             item["_jira_sprint"] = jira_sprint_name
 
-            # Determine the engineer to assign
-            engineer_login = item["assignees"][0] if item["assignees"] else None
-            engineer_info = engineers.get(engineer_login, {})
-            target_assignee_id = engineer_info.get("jira_account_id")
-            engineer_name = engineer_info.get("name", engineer_login)
+            # Determine the engineer to assign (or set as QA Contact)
+            target_assignee_id, target_qa_id, engineer_name = resolve_assignee_and_qa(item, engineers)
+            qc_field = jira_cfg.get("qa_contact_field", "customfield_10470")
 
             changes = []
 
@@ -522,6 +575,17 @@ def process_linked_items(items: list[dict], config: dict,
                         changes.append(f"assigned to {engineer_name}")
                 else:
                     changes.append(f"would assign to {engineer_name}")
+
+            # Set QA Contact if this is a QA engineer on a Bug
+            if target_qa_id:
+                current_qa = (issue_fields.get(qc_field) or {}).get("accountId")
+                if current_qa != target_qa_id:
+                    if not dry_run:
+                        ok = jira_edit_issue(jira_key, {qc_field: {"accountId": target_qa_id}})
+                        if ok:
+                            changes.append(f"QA Contact set to {engineer_name}")
+                    else:
+                        changes.append(f"would set QA Contact to {engineer_name}")
 
             # Set story points if size is available and Jira field is empty
             story_points = resolve_story_points(item, config)
@@ -555,6 +619,17 @@ def process_linked_items(items: list[dict], config: dict,
                         changes.append(f"fixVersion set to {fix_version}")
                 else:
                     changes.append(f"would set fixVersion to {fix_version}")
+
+            # Set activity type if not already set
+            activity_type = resolve_activity_type(item, config)
+            current_activity = (issue_fields.get(at_field) or {}).get("value")
+            if activity_type and not current_activity:
+                if not dry_run:
+                    ok = jira_edit_issue(jira_key, {at_field: {"value": activity_type}})
+                    if ok:
+                        changes.append(f"activity type set to {activity_type}")
+                else:
+                    changes.append(f"would set activity type to {activity_type}")
 
             # Assign sprint if GitHub has one and Jira ticket has none
             target_sprint_name = resolve_jira_sprint_name(item, config)
@@ -669,10 +744,17 @@ def process_new_items(items: list[dict], config: dict,
     print(f"\n{BOLD}=== GITHUB ISSUES WITHOUT JIRA TRACKER ==={RESET}\n")
     for i, item in enumerate(items, 1):
         repo_short = item["repo"].split("/")[1]
-        eng_login = item["assignees"][0] if item["assignees"] else None
-        eng_info = engineers.get(eng_login, {})
-        eng_name = eng_info.get("name", eng_login or "unassigned")
-        jira_assignee_display = eng_name if eng_info.get("jira_account_id") else "unassigned"
+        assignee_id, qa_contact_id, eng_name = resolve_assignee_and_qa(item, engineers)
+        eng_login = item["assignees"][0] if item.get("assignees") else None
+        if qa_contact_id:
+            jira_assignee_display = "unassigned"
+            jira_qa_display = eng_name
+        elif assignee_id:
+            jira_assignee_display = eng_name
+            jira_qa_display = None
+        else:
+            jira_assignee_display = "unassigned"
+            jira_qa_display = None
 
         # GitHub labels (all, unfiltered)
         gh_labels = item.get("labels", [])
@@ -713,7 +795,8 @@ def process_new_items(items: list[dict], config: dict,
         print(f"  {BOLD}{i}.{RESET} [{repo_short}#{item['number']}] {item['title'][:65]}")
         print(f"     {item['url']}")
         print(f"     GH:   Engineer: {eng_name} ({eng_login or '?'}) | Board: {board_status or 'n/a'} | Labels: {gh_label_str}")
-        print(f"     Jira: {jira_type} | Status: {target_jira_status} | Assignee: {jira_assignee_display} | Priority: {priority_str} | Size: {size_str}")
+        qa_suffix = f" | QA Contact: {jira_qa_display}" if jira_qa_display else ""
+        print(f"     Jira: {jira_type} | Status: {target_jira_status} | Assignee: {jira_assignee_display}{qa_suffix} | Priority: {priority_str} | Size: {size_str}")
         print(f"           Labels: {jira_label_str} | Components: {components_str} | fixVersion: {milestone_str} | Sprint: {sprint_str}")
         print()
 
@@ -770,10 +853,7 @@ def process_new_items(items: list[dict], config: dict,
             continue
 
         repo_short = item["repo"].split("/")[1]
-        eng_login = item["assignees"][0] if item["assignees"] else None
-        eng_info = engineers.get(eng_login, {})
-        eng_name = eng_info.get("name", eng_login)
-        assignee_id = eng_info.get("jira_account_id")
+        assignee_id, qa_contact_id, eng_name = resolve_assignee_and_qa(item, engineers)
 
         summary = f"[{repo_short}#{item['number']}] {item['title']}"
         if len(summary) > 255:
@@ -794,6 +874,7 @@ def process_new_items(items: list[dict], config: dict,
         story_points = resolve_story_points(item, config)
         priority = resolve_priority(item, config)
         fix_version = resolve_fix_version(item, config)
+        activity_type = resolve_activity_type(item, config)
 
         try:
             result = jira_create_issue(
@@ -807,6 +888,8 @@ def process_new_items(items: list[dict], config: dict,
                 story_points=story_points,
                 priority=priority,
                 fix_version=fix_version,
+                activity_type=activity_type,
+                qa_contact_id=qa_contact_id,
             )
 
             if result and "key" in result:
@@ -868,6 +951,7 @@ def process_new_items(items: list[dict], config: dict,
                 # Verify the created ticket
                 expected = {
                     "assignee_id": assignee_id,
+                    "qa_contact_id": qa_contact_id,
                     "priority": priority,
                     "story_points": story_points,
                     "fix_version": fix_version,
@@ -1284,6 +1368,8 @@ def audit_tracked_fields(items: list[dict], config: dict,
     engineers = config.get("engineers", {})
     jira_cfg = config.get("jira", {})
     sp_field = jira_cfg.get("story_points_field", "customfield_10028")
+    at_field = jira_cfg.get("activity_type_field", "customfield_10464")
+    qc_field = jira_cfg.get("qa_contact_field", "customfield_10470")
     expected_labels = {"github-sync", "konveyor"}
     expected_components = set(jira_cfg.get("components", []))
     drift_items = 0
@@ -1303,7 +1389,7 @@ def audit_tracked_fields(items: list[dict], config: dict,
         jira_fields = item.get("_jira_fields")
         if jira_fields is None:
             issue = jira_get_issue(jira_key, [
-                "assignee", "priority", "labels", "components", "fixVersions", sp_field,
+                "assignee", "priority", "labels", "components", "fixVersions", sp_field, at_field, qc_field,
             ])
             if not issue:
                 continue
@@ -1312,16 +1398,19 @@ def audit_tracked_fields(items: list[dict], config: dict,
         mismatches = []
         fix_fields: dict = {}
 
-        eng_login = item["assignees"][0] if item.get("assignees") else None
-        eng_info = engineers.get(eng_login, {})
-        expected_assignee = eng_info.get("jira_account_id")
+        expected_assignee, expected_qa, eng_name = resolve_assignee_and_qa(item, engineers)
         if expected_assignee:
             actual_assignee = (jira_fields.get("assignee") or {}).get("accountId")
             if actual_assignee != expected_assignee:
-                expected_name = eng_info.get("name", expected_assignee)
                 actual_name = account_id_to_name.get(actual_assignee, "unassigned")
-                mismatches.append(f"assignee: expected {expected_name}, got {actual_name}")
+                mismatches.append(f"assignee: expected {eng_name}, got {actual_name}")
                 fix_fields["assignee"] = {"accountId": expected_assignee}
+        if expected_qa:
+            actual_qa = (jira_fields.get(qc_field) or {}).get("accountId")
+            if actual_qa != expected_qa:
+                actual_name = account_id_to_name.get(actual_qa, "None")
+                mismatches.append(f"qa_contact: expected {eng_name}, got {actual_name}")
+                fix_fields[qc_field] = {"accountId": expected_qa}
 
         expected_priority = resolve_priority(item, config)
         if expected_priority:
@@ -1360,6 +1449,13 @@ def audit_tracked_fields(items: list[dict], config: dict,
             missing = expected_components - actual_components
             mismatches.append(f"components: missing {missing}")
             fix_fields["components"] = [{"name": c} for c in sorted(actual_components | expected_components)]
+
+        expected_at = resolve_activity_type(item, config)
+        if expected_at:
+            actual_at = (jira_fields.get(at_field) or {}).get("value")
+            if actual_at != expected_at:
+                mismatches.append(f"activity_type: expected {expected_at}, got {actual_at}")
+                fix_fields[at_field] = {"value": expected_at}
 
         if mismatches:
             drift_items += 1

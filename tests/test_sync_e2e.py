@@ -68,8 +68,9 @@ class TestLinkedItems:
         with patch("urllib.request.urlopen", side_effect=jira.handle):
             sync_mod.main()
 
-        assert len(jira.edits) == 1
-        key, fields = jira.edits[0]
+        assignee_edits = [(k, f) for k, f in jira.edits if "assignee" in f]
+        assert len(assignee_edits) == 1
+        key, fields = assignee_edits[0]
         assert key == "MTA-100"
         assert fields["assignee"]["accountId"] == "acc-alice"
 
@@ -105,13 +106,14 @@ class TestLinkedItems:
         SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
-        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-alice")
+        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-alice",
+                       activity_type="Product / Portfolio Work")
         jira.issues["MTA-100"]["fields"]["customfield_10028"] = 13
 
         with patch("urllib.request.urlopen", side_effect=jira.handle):
             sync_mod.main()
 
-        # No edits — already assigned and points already set
+        # No edits — already assigned, points already set, activity type already set
         assert len(jira.edits) == 0
 
     def test_priority_set_on_linked_item(self, sync_mod, tmp_path, monkeypatch):
@@ -142,12 +144,12 @@ class TestLinkedItems:
 
         jira = JiraAPIMock()
         jira.add_issue("MTA-100", status="NEW", assignee_id="acc-alice",
-                       priority="Major")
+                       priority="Major", activity_type="Product / Portfolio Work")
 
         with patch("urllib.request.urlopen", side_effect=jira.handle):
             sync_mod.main()
 
-        # No edits — already assigned and priority already correct
+        # No edits — already assigned, priority correct, activity type set
         assert len(jira.edits) == 0
 
     def test_priority_updated_when_different(self, sync_mod, tmp_path, monkeypatch):
@@ -176,7 +178,8 @@ class TestLinkedItems:
         SheetsMock.install(sync_mod, monkeypatch)
 
         jira = JiraAPIMock()
-        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-alice")
+        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-alice",
+                       activity_type="Product / Portfolio Work")
 
         with patch("urllib.request.urlopen", side_effect=jira.handle):
             sync_mod.main()
@@ -218,6 +221,121 @@ class TestLinkedItems:
 
         fv_edits = [(k, f) for k, f in jira.edits if "fixVersions" in f]
         assert len(fv_edits) == 0
+
+    def test_activity_type_set_on_linked_story(self, sync_mod, tmp_path, monkeypatch):
+        """A linked Story gets activity type set to Product / Portfolio Work."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, linked_jira_keys=["MTA-100"]),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW", assignee_id=None)
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        at_edits = [(k, f) for k, f in jira.edits if "customfield_10464" in f]
+        assert len(at_edits) == 1
+        assert at_edits[0][1]["customfield_10464"] == {"value": "Product / Portfolio Work"}
+
+    def test_activity_type_set_on_linked_bug(self, sync_mod, tmp_path, monkeypatch):
+        """A linked Bug gets activity type set to Quality / Stability / Reliability."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, linked_jira_keys=["MTA-100"], labels=["bug"],
+                        suggested_jira_type="Bug"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW", assignee_id=None)
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        at_edits = [(k, f) for k, f in jira.edits if "customfield_10464" in f]
+        assert len(at_edits) == 1
+        assert at_edits[0][1]["customfield_10464"] == {"value": "Quality / Stability / Reliability"}
+
+    def test_activity_type_set_on_linked_cve(self, sync_mod, tmp_path, monkeypatch):
+        """A linked CVE item gets activity type set to Security & Compliance."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, linked_jira_keys=["MTA-100"], labels=["CVE-2024-1234", "bug"],
+                        suggested_jira_type="Bug"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW", assignee_id=None)
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        at_edits = [(k, f) for k, f in jira.edits if "customfield_10464" in f]
+        assert len(at_edits) == 1
+        assert at_edits[0][1]["customfield_10464"] == {"value": "Security & Compliance"}
+
+    def test_activity_type_not_overwritten(self, sync_mod, tmp_path, monkeypatch):
+        """Activity type is not overwritten if already set on the Jira ticket."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, linked_jira_keys=["MTA-100"]),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW", assignee_id="acc-alice",
+                       activity_type="Incidents & Support")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        at_edits = [(k, f) for k, f in jira.edits if "customfield_10464" in f]
+        assert len(at_edits) == 0
+
+    def test_qa_engineer_on_linked_bug_sets_qa_contact(self, sync_mod, tmp_path, monkeypatch):
+        """A QA engineer on a linked Bug sets QA Contact instead of assignee."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, assignee="carol-qa", linked_jira_keys=["MTA-100"],
+                        suggested_jira_type="Bug", labels=["kind/bug"]),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW", assignee_id=None, issue_type="Bug")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assignee_edits = [(k, f) for k, f in jira.edits if "assignee" in f]
+        qa_edits = [(k, f) for k, f in jira.edits if "customfield_10470" in f]
+        assert len(assignee_edits) == 0
+        assert len(qa_edits) == 1
+        assert qa_edits[0][1]["customfield_10470"]["accountId"] == "acc-carol"
+
+    def test_qa_engineer_on_linked_story_sets_assignee(self, sync_mod, tmp_path, monkeypatch):
+        """A QA engineer on a linked Story sets assignee, not QA Contact."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, assignee="carol-qa", linked_jira_keys=["MTA-100"]),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-100", status="NEW", assignee_id=None)
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assignee_edits = [(k, f) for k, f in jira.edits if "assignee" in f]
+        qa_edits = [(k, f) for k, f in jira.edits if "customfield_10470" in f]
+        assert len(assignee_edits) == 1
+        assert assignee_edits[0][1]["assignee"]["accountId"] == "acc-carol"
+        assert len(qa_edits) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -578,6 +696,77 @@ class TestNewItems:
 
         assert "fixVersions" not in jira.created[0]["fields"]
 
+    def test_activity_type_product_on_story_creation(self, sync_mod, tmp_path, monkeypatch):
+        """New Story gets activity type set to Product / Portfolio Work."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [github_item(1, title="Feature work")])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        fields = jira.created[0]["fields"]
+        assert fields["customfield_10464"] == {"value": "Product / Portfolio Work"}
+
+    def test_activity_type_quality_on_bug_creation(self, sync_mod, tmp_path, monkeypatch):
+        """New Bug gets activity type set to Quality / Stability / Reliability."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, title="A bug", labels=["bug"], suggested_jira_type="Bug"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        fields = jira.created[0]["fields"]
+        assert fields["customfield_10464"] == {"value": "Quality / Stability / Reliability"}
+
+    def test_activity_type_security_on_cve_creation(self, sync_mod, tmp_path, monkeypatch):
+        """New CVE item gets activity type set to Security & Compliance."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, title="CVE fix", labels=["CVE-2024-5678", "bug"],
+                        suggested_jira_type="Bug"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        fields = jira.created[0]["fields"]
+        assert fields["customfield_10464"] == {"value": "Security & Compliance"}
+
+    def test_cve_takes_priority_over_bug_type(self, sync_mod, tmp_path, monkeypatch):
+        """A CVE bug gets Security & Compliance, not Quality / Stability / Reliability."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, title="CVE bug", labels=["cve", "bug"],
+                        suggested_jira_type="Bug"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        fields = jira.created[0]["fields"]
+        assert fields["customfield_10464"] == {"value": "Security & Compliance"}
+
     def test_verification_runs_after_creation(self, sync_mod, tmp_path, monkeypatch, capsys):
         """Created tickets are verified by re-fetching and checking fields."""
         write_config(tmp_path)
@@ -652,6 +841,68 @@ class TestNewItems:
 
         assert len(jira.created) == 1
         assert "Second" in jira.created[0]["fields"]["summary"]
+
+    def test_qa_engineer_on_bug_sets_qa_contact(self, sync_mod, tmp_path, monkeypatch):
+        """A QA engineer assigned to a Bug sets QA Contact, not assignee."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, repo="konveyor/tackle2-ui", assignee="carol-qa",
+                        title="QA reported bug", suggested_jira_type="Bug",
+                        labels=["kind/bug"]),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        fields = jira.created[0]["fields"]
+        assert "assignee" not in fields
+        assert fields["customfield_10470"]["accountId"] == "acc-carol"
+
+    def test_qa_engineer_on_story_sets_assignee(self, sync_mod, tmp_path, monkeypatch):
+        """A QA engineer assigned to a Story is set as the regular assignee."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, repo="konveyor/tackle2-ui", assignee="carol-qa",
+                        title="Write test plan"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        fields = jira.created[0]["fields"]
+        assert fields["assignee"]["accountId"] == "acc-carol"
+        assert "customfield_10470" not in fields
+
+    def test_dev_engineer_on_bug_sets_assignee(self, sync_mod, tmp_path, monkeypatch):
+        """A dev engineer assigned to a Bug is set as the regular assignee (no QA Contact)."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, repo="konveyor/tackle2-ui", assignee="alice-dev",
+                        title="Fix crash bug", suggested_jira_type="Bug",
+                        labels=["kind/bug"]),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+        monkeypatch.setattr("builtins.input", lambda: "all")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        assert len(jira.created) == 1
+        fields = jira.created[0]["fields"]
+        assert fields["assignee"]["accountId"] == "acc-alice"
+        assert "customfield_10470" not in fields
 
     def test_creates_unassigned_ticket_for_unknown_engineer(self, sync_mod, tmp_path, monkeypatch):
         """An item with an assignee not in the engineers config creates an unassigned Jira ticket."""
@@ -1228,7 +1479,8 @@ class TestFieldAudit:
                        priority="Major", story_points=5,
                        fix_versions=["MTA 8.2.0"],
                        labels=["github-sync", "konveyor"],
-                       components=["UI"])
+                       components=["UI"],
+                       activity_type="Product / Portfolio Work")
 
         with patch("urllib.request.urlopen", side_effect=jira.handle):
             sync_mod.main()
@@ -1383,6 +1635,55 @@ class TestFieldAudit:
         assert "FIXED" in output
         assert "components" in output
         assert "UI" in output
+
+    def test_activity_type_drift(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Auto-fixes when Jira activity type differs from expected value."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress",
+                        labels=["bug"], suggested_jira_type="Bug"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress",
+                       activity_type="Product / Portfolio Work",
+                       labels=["github-sync", "konveyor"],
+                       components=["UI"])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        output = capsys.readouterr().out
+        assert "FIXED" in output
+        assert "activity_type" in output
+
+    def test_qa_contact_drift(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Auto-fixes when QA Contact is missing for a QA engineer on a Bug."""
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, assignee="carol-qa", board_status="\U0001f3d7 In progress",
+                        suggested_jira_type="Bug", labels=["kind/bug"]),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="ASSIGNED", issue_type="Bug",
+                       qa_contact_id=None,
+                       labels=["github-sync", "konveyor"],
+                       components=["UI"])
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        output = capsys.readouterr().out
+        assert "FIXED" in output
+        assert "qa_contact" in output
+        assert "Carol Tester" in output
 
     def test_no_false_positive_when_github_fields_absent(self, sync_mod, tmp_path, monkeypatch, capsys):
         """No drift reported for priority/size/milestone when GitHub has none."""

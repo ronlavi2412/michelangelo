@@ -81,7 +81,7 @@ class JiraAPIMock:
     def add_issue(self, key, status, assignee_id=None, issue_type="Story",
                   github_url=None, labels=None, priority=None,
                   fix_versions=None, components=None, story_points=None,
-                  sprint_names=None):
+                  sprint_names=None, activity_type=None, qa_contact_id=None):
         sprints = [{"name": s, "id": str(i), "state": "active"} for i, s in enumerate(sprint_names or [])]
         self.issues[key] = {
             "key": key,
@@ -94,6 +94,8 @@ class JiraAPIMock:
                 "priority": {"name": priority} if priority else None,
                 "customfield_10020": sprints if sprints else None,
                 "customfield_10028": story_points,
+                "customfield_10464": {"value": activity_type} if activity_type else None,
+                "customfield_10470": {"accountId": qa_contact_id} if qa_contact_id else None,
                 "customfield_10747": github_url,
                 "labels": [{"name": l} for l in (labels or [])],
                 "fixVersions": [{"name": v} for v in (fix_versions or [])],
@@ -276,6 +278,13 @@ def write_config(tmp_path):
             "board_id": 100,
             "epic_link_field": "customfield_10014",
             "story_points_field": "customfield_10028",
+            "activity_type_field": "customfield_10464",
+            "qa_contact_field": "customfield_10470",
+            "activity_type_mapping": {
+                "cve": "Security & Compliance",
+                "bug": "Quality / Stability / Reliability",
+                "default": "Product / Portfolio Work",
+            },
             "size_to_points_mapping": {
                 "\U0001f40b X-Large": 21,
                 "\U0001f991 Large": 13,
@@ -316,10 +325,16 @@ def write_config(tmp_path):
             },
         },
         "engineers": {
-            "alice-dev": {"name": "Alice Developer", "jira_account_id": "acc-alice"},
+            "alice-dev": {"name": "Alice Developer", "jira_account_id": "acc-alice", "role": "dev"},
             "bob-eng": {
                 "name": "Bob Engineer",
                 "jira_account_id": "acc-bob",
+                "role": "dev",
+            },
+            "carol-qa": {
+                "name": "Carol Tester",
+                "jira_account_id": "acc-carol",
+                "role": "qa",
             },
         },
     }
