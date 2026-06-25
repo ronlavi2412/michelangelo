@@ -22,7 +22,7 @@ cp config.example.json config.json
 
 # 2. Set required environment variables
 export GITHUB_PAT=ghp_your_token_here                    # GitHub PAT (read:project + repo scopes)
-export ATLASSIAN_OAUTH_TOKEN=your_token_here              # Jira Cloud API token
+export JIRA_API_TOKEN=your_token_here                      # Jira Cloud API token
 export JIRA_EMAIL=you@example.com                         # Jira account email
 export GOOGLE_SERVICE_ACCOUNT_JSON=/path/to/sa-key.json   # Google service account key
 export GOOGLE_SHEET_ID=your_spreadsheet_id                # Google Sheet ID from URL
@@ -47,7 +47,7 @@ available when the scripts run:
 
 ```bash
 export GITHUB_PAT=ghp_your_token_here
-export ATLASSIAN_OAUTH_TOKEN=your_token_here
+export JIRA_API_TOKEN=your_token_here
 export JIRA_EMAIL=you@example.com
 export GOOGLE_SERVICE_ACCOUNT_JSON=/path/to/sa-key.json
 export GOOGLE_SHEET_ID=your_spreadsheet_id
@@ -65,7 +65,7 @@ claude                    # launch Claude Code with tokens in the environment
 - Python 3.10+
 - `gspread>=6.0` and `google-auth>=2.0` (`pip install gspread google-auth`)
 - `GITHUB_PAT` with `read:project` and `repo` scopes
-- `ATLASSIAN_OAUTH_TOKEN` (Jira Cloud API token)
+- `JIRA_API_TOKEN` (Jira Cloud API token)
 - `JIRA_EMAIL` (your Jira account email for API auth)
 - `GOOGLE_SERVICE_ACCOUNT_JSON` (path to Google service account key JSON file)
 - `GOOGLE_SHEET_ID` (spreadsheet ID from the Google Sheets URL)

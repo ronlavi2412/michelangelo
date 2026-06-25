@@ -18,7 +18,7 @@ When this skill is invoked, check the following environment variables and report
 
 Required variables:
 - `GITHUB_PAT` - GitHub personal access token (needs `read:project` scope)
-- `ATLASSIAN_OAUTH_TOKEN` - Jira API token
+- `JIRA_API_TOKEN` - Jira API token
 - `JIRA_EMAIL` - Jira account email
 - `GOOGLE_SERVICE_ACCOUNT_JSON` - Path to Google service account key file (also verify the file exists at that path)
 - `GOOGLE_SHEET_ID` - Google Spreadsheet ID
@@ -26,7 +26,7 @@ Required variables:
 Run this bash command to check:
 
 ```bash
-for var in GITHUB_PAT ATLASSIAN_OAUTH_TOKEN JIRA_EMAIL GOOGLE_SERVICE_ACCOUNT_JSON GOOGLE_SHEET_ID; do
+for var in GITHUB_PAT JIRA_API_TOKEN JIRA_EMAIL GOOGLE_SERVICE_ACCOUNT_JSON GOOGLE_SHEET_ID; do
   val="${!var}"
   if [ -z "$val" ]; then
     echo "MISSING: $var"

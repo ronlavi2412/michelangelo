@@ -109,13 +109,13 @@ def main():
 
     # Check required env vars
     gh_pat = os.environ.get("GITHUB_PAT", "")
-    jira_token = os.environ.get("ATLASSIAN_OAUTH_TOKEN", "")
+    jira_token = os.environ.get("JIRA_API_TOKEN", "") or os.environ.get("ATLASSIAN_OAUTH_TOKEN", "")
     jira_email = os.environ.get("JIRA_EMAIL", "")
     sheets_creds = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "")
     sheet_id = os.environ.get("GOOGLE_SHEET_ID", "")
 
     missing = [name for name, val in [
-        ("GITHUB_PAT", gh_pat), ("ATLASSIAN_OAUTH_TOKEN", jira_token),
+        ("GITHUB_PAT", gh_pat), ("JIRA_API_TOKEN", jira_token),
         ("JIRA_EMAIL", jira_email), ("GOOGLE_SERVICE_ACCOUNT_JSON", sheets_creds),
         ("GOOGLE_SHEET_ID", sheet_id),
     ] if not val]

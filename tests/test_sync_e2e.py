@@ -28,7 +28,7 @@ from conftest import (
 @pytest.fixture
 def sync_mod(tmp_path, monkeypatch):
     """Import the sync script with all I/O redirected to tmp_path."""
-    monkeypatch.setenv("ATLASSIAN_OAUTH_TOKEN", "test-token")
+    monkeypatch.setenv("JIRA_API_TOKEN", "test-token")
     monkeypatch.setenv("JIRA_EMAIL", "test@test.com")
     mod = import_script("sync_jira", "sync-github-to-jira.py")
     monkeypatch.setattr(mod, "PROJECT_ROOT", tmp_path)

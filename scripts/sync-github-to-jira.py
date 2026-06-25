@@ -79,11 +79,11 @@ RESET = "\033[0m"
 
 
 def load_env_vars() -> dict:
-    """Load ATLASSIAN_OAUTH_TOKEN and JIRA_EMAIL from environment variables."""
-    token = os.environ.get("ATLASSIAN_OAUTH_TOKEN", "")
+    """Load Jira API token and JIRA_EMAIL from environment variables."""
+    token = os.environ.get("JIRA_API_TOKEN", "") or os.environ.get("ATLASSIAN_OAUTH_TOKEN", "")
     if not token:
-        print(f"{RED}ERROR:{RESET} ATLASSIAN_OAUTH_TOKEN not set in environment")
-        print("  export ATLASSIAN_OAUTH_TOKEN=your_jira_api_token_here")
+        print(f"{RED}ERROR:{RESET} JIRA_API_TOKEN not set in environment")
+        print("  export JIRA_API_TOKEN=your_jira_api_token_here")
         sys.exit(1)
 
     email = os.environ.get("JIRA_EMAIL", "")
@@ -631,9 +631,11 @@ def process_linked_items(items: list[dict], config: dict,
                 else:
                     changes.append(f"would set activity type to {activity_type}")
 
-            # Assign sprint if GitHub has one and Jira ticket has none
+            # Assign sprint if GitHub has one, Jira ticket has none, and engineer is sprint-eligible
+            eng_login_sprint = item["assignees"][0] if item.get("assignees") else None
+            sprint_eligible = engineers.get(eng_login_sprint, {}).get("sprint_eligible", False)
             target_sprint_name = resolve_jira_sprint_name(item, config)
-            if target_sprint_name and not jira_sprint_name:
+            if target_sprint_name and not jira_sprint_name and sprint_eligible:
                 if not dry_run:
                     sprint_id = lookup_sprint_id(target_sprint_name, config)
                     if sprint_id:
@@ -901,10 +903,12 @@ def process_new_items(items: list[dict], config: dict,
                 link_title = f"GitHub: {repo_short}#{item['number']}"
                 jira_add_remote_link(jira_key, item["url"], link_title)
 
-                # Assign sprint if GitHub has one
+                # Assign sprint if GitHub has one and engineer is sprint-eligible
+                eng_login_s = item["assignees"][0] if item.get("assignees") else None
+                sprint_elig = engineers.get(eng_login_s, {}).get("sprint_eligible", False)
                 target_sprint_name = resolve_jira_sprint_name(item, config)
                 assigned_sprint = ""
-                if target_sprint_name:
+                if target_sprint_name and sprint_elig:
                     sprint_id = lookup_sprint_id(target_sprint_name, config)
                     if sprint_id:
                         ok = jira_assign_sprint(jira_key, sprint_id)
@@ -1767,7 +1771,8 @@ def main():
             eng_name = engineers.get(eng_login, {}).get("name", eng_login or "")
             jira_sprint_current = extract_jira_sprint(item, config)
             target_sprint_name = resolve_jira_sprint_name(item, config)
-            if target_sprint_name and not jira_sprint_current:
+            sprint_ok = engineers.get(eng_login, {}).get("sprint_eligible", False)
+            if target_sprint_name and not jira_sprint_current and sprint_ok:
                 sprint_id = lookup_sprint_id(target_sprint_name, config)
                 if sprint_id:
                     jira_key = item.get("_jira_key", "")

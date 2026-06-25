@@ -325,11 +325,12 @@ def write_config(tmp_path):
             },
         },
         "engineers": {
-            "alice-dev": {"name": "Alice Developer", "jira_account_id": "acc-alice", "role": "dev"},
+            "alice-dev": {"name": "Alice Developer", "jira_account_id": "acc-alice", "role": "dev", "sprint_eligible": True},
             "bob-eng": {
                 "name": "Bob Engineer",
                 "jira_account_id": "acc-bob",
                 "role": "dev",
+                "sprint_eligible": True,
             },
             "carol-qa": {
                 "name": "Carol Tester",

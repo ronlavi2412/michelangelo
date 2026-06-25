@@ -26,7 +26,7 @@ Runs `scripts/backfill-sheet.py` which:
 
 ## Prerequisites
 
-All environment variables must be set: `GITHUB_PAT`, `ATLASSIAN_OAUTH_TOKEN`, `JIRA_EMAIL`, `GOOGLE_SERVICE_ACCOUNT_JSON`, `GOOGLE_SHEET_ID`
+All environment variables must be set: `GITHUB_PAT`, `JIRA_API_TOKEN`, `JIRA_EMAIL`, `GOOGLE_SERVICE_ACCOUNT_JSON`, `GOOGLE_SHEET_ID`
 
 ---
 

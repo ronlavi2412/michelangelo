@@ -117,7 +117,7 @@ Once your sprint is created in Jira:
 | Error | Action |
 |-------|--------|
 | GITHUB_PAT missing/expired | Script exits with clear error |
-| ATLASSIAN_OAUTH_TOKEN missing | Script exits with clear error |
+| JIRA_API_TOKEN missing | Script exits with clear error |
 | GitHub API rate limit | Reports partial results |
 | Jira API error on create | Reports per-item, continues with others |
 | Jira transition unavailable | Logs warning, skips transition |

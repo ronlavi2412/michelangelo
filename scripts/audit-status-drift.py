@@ -19,7 +19,7 @@ with open('config.json', 'r') as f:
 # Environment
 GITHUB_PAT = os.environ.get('GITHUB_PAT')
 JIRA_EMAIL = os.environ.get('JIRA_EMAIL')
-JIRA_TOKEN = os.environ.get('ATLASSIAN_OAUTH_TOKEN')
+JIRA_TOKEN = os.environ.get('JIRA_API_TOKEN') or os.environ.get('ATLASSIAN_OAUTH_TOKEN')
 JIRA_BASE_URL = config['jira']['base_url']
 
 if not all([GITHUB_PAT, JIRA_EMAIL, JIRA_TOKEN]):

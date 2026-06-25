@@ -45,11 +45,11 @@ with open(CONFIG_FILE) as f:
 jira_config = config["jira"]
 JIRA_API = f"{jira_config['base_url']}/rest/api/3"
 
-token = os.environ.get("ATLASSIAN_OAUTH_TOKEN", "")
+token = os.environ.get("JIRA_API_TOKEN", "") or os.environ.get("ATLASSIAN_OAUTH_TOKEN", "")
 email = os.environ.get("JIRA_EMAIL", "")
 
 if not token or not email:
-    print(f"{RED}ERROR:{RESET} ATLASSIAN_OAUTH_TOKEN and JIRA_EMAIL must be set")
+    print(f"{RED}ERROR:{RESET} JIRA_API_TOKEN and JIRA_EMAIL must be set")
     sys.exit(1)
 
 AUTH = base64.b64encode(f"{email}:{token}".encode()).decode()
