@@ -1079,6 +1079,8 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
 
     sp_field = config.get("jira", {}).get("story_points_field", "customfield_10028")
     sprint_field = config.get("jira", {}).get("sprint_field", "customfield_10020")
+    at_field = config.get("jira", {}).get("activity_type_field", "customfield_10464")
+    qc_field = config.get("jira", {}).get("qa_contact_field", "customfield_10470")
 
     for item in items:
         jira_key = item.get("_jira_key")
@@ -1091,6 +1093,7 @@ def process_status_sync(items: list[dict], config: dict) -> list[str]:
         issue = jira_get_issue(jira_key, [
             "status", "issuetype", "assignee", "priority",
             "labels", "components", "fixVersions", sp_field, sprint_field,
+            at_field, qc_field,
         ])
         if not issue:
             continue
