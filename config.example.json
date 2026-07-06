@@ -11,7 +11,7 @@
       "konveyor/tackle2-addon-platform",
       "konveyor/operator"
     ],
-    "excluded_board_statuses": ["Backlog (rulesets)", "Testing", "✅ Done"],
+    "excluded_board_statuses": ["Backlog (rulesets)", "Testing"],
     "full_sync_repos": ["konveyor/tackle2-ui"]
   },
   "jira": {

@@ -183,7 +183,7 @@ class TestFetchGraphQL:
         assert out["engineers"]["bob-eng"] == 1
 
     def test_excluded_status_filtered(self, fetch_mod, tmp_path):
-        """Items with excluded board statuses are dropped."""
+        """Items with excluded board statuses are dropped; Done items pass through."""
         write_config(tmp_path)
         nodes = [
             _gql_item(1, status="\U0001f3d7 In progress"),
@@ -193,8 +193,8 @@ class TestFetchGraphQL:
             fetch_mod.main()
 
         out = _read_output(tmp_path)
-        assert out["total_items"] == 1
-        assert out["items"][0]["number"] == 1
+        assert out["total_items"] == 2
+        assert {item["number"] for item in out["items"]} == {1, 2}
 
     def test_non_target_repo_filtered(self, fetch_mod, tmp_path):
         """Items from repos not in the config are dropped."""

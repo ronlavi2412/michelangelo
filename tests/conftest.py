@@ -264,7 +264,7 @@ def write_config(tmp_path):
             "org": "konveyor",
             "project_number": 67,
             "repos": ["konveyor/tackle2-hub", "konveyor/tackle2-ui"],
-            "excluded_board_statuses": ["\u2705 Done"],
+            "excluded_board_statuses": [],
             "full_sync_repos": ["konveyor/tackle2-ui"],
         },
         "jira": {
