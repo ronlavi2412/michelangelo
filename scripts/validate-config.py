@@ -213,8 +213,19 @@ def validate_github(config: dict) -> None:
     jira = config["jira"]
     excluded = set(gh.get("excluded_board_statuses", []))
 
+    # Status: check each issue type individually so warnings name the type
+    status_mapping = jira.get("status_mapping", {})
+    board_statuses = field_options.get("Status")
+    if board_statuses is None and status_mapping:
+        warn("Field 'Status' not found on board (may be a different field type)")
+    elif board_statuses is not None:
+        synthetic = {"NEW", "pr_merged"}
+        for jira_type, type_map in status_mapping.items():
+            if isinstance(type_map, dict):
+                type_keys = set(type_map.keys()) - synthetic
+                _compare_field(f"Status ({jira_type})", type_keys, board_statuses, excluded)
+
     checks = [
-        ("Status", _status_config_keys(jira.get("status_mapping", {})), excluded),
         ("Priority", set(jira.get("priority_mapping", {}).keys()), set()),
         ("Size", set(jira.get("size_to_points_mapping", {}).keys()), set()),
     ]
@@ -226,16 +237,6 @@ def validate_github(config: dict) -> None:
             continue
         _compare_field(field_name, config_keys, board_options, field_excludes)
 
-
-def _status_config_keys(status_mapping: dict) -> set[str]:
-    """Collect all GitHub status keys across all issue type mappings, excluding synthetic keys."""
-    keys: set[str] = set()
-    for type_map in status_mapping.values():
-        if isinstance(type_map, dict):
-            keys.update(type_map.keys())
-    keys.discard("NEW")
-    keys.discard("pr_merged")
-    return keys
 
 
 def _compare_field(field_name: str, config_keys: set[str], board_options: set[str], excludes: set[str]) -> None:

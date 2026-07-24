@@ -270,10 +270,8 @@ def write_config(tmp_path):
         "jira": {
             "base_url": "https://test.atlassian.net",
             "project": "MTA",
-            "github_issue_field": None,
             "sprint_field": "customfield_10020",
             "sprint_name": "MIG-NET-Frontend Sprint 1",
-            "sprint_id": 12345,
             "github_sprint_base": 17,
             "board_id": 100,
             "epic_link_field": "customfield_10014",
