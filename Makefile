@@ -1,12 +1,15 @@
-.PHONY: fetch sync dry-run lint test
+.PHONY: validate fetch sync dry-run lint test
+
+validate:
+	python3 scripts/validate-config.py
 
 fetch:
 	python3 scripts/fetch-github-project-issues.py
 
-sync: fetch
+sync: validate fetch
 	python3 scripts/sync-github-to-jira.py
 
-dry-run: fetch
+dry-run: validate fetch
 	python3 scripts/sync-github-to-jira.py --dry-run
 
 lint:
