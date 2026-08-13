@@ -17,10 +17,8 @@
   "jira": {
     "base_url": "https://your-org.atlassian.net",
     "project": "MTA",
-    "github_issue_field": null,
     "sprint_field": "customfield_10020",
     "sprint_name": "Your Sprint Name",
-    "sprint_id": null,
     "github_sprint_base": 17,
     "board_id": 11806,
     "epic_link_field": "customfield_10014",

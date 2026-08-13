@@ -44,14 +44,19 @@ Runs two Python scripts sequentially:
 
 ---
 
-When this skill is invoked, run the two scripts sequentially. If `--dry-run` is in the arguments, pass it to the sync script:
+When this skill is invoked, run three scripts sequentially. If `--dry-run` is in the arguments, pass it to the sync script:
 
 ```bash
-# Always run the fetcher first
+# Validate config mappings against live GitHub/Jira field options
+python3 scripts/validate-config.py
+
+# Fetch GitHub data
 python3 scripts/fetch-github-project-issues.py
 
 # Then run the sync (with optional --dry-run)
 python3 scripts/sync-github-to-jira.py [--dry-run]
 ```
+
+If validation fails (exit code 1), stop and show the user the errors before proceeding.
 
 The sync script is interactive - it will prompt the user to approve new Jira ticket creation. Let the terminal handle the interaction directly.
