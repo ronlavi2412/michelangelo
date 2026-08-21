@@ -2265,3 +2265,84 @@ class TestJiraComments:
             sync_mod.main()
 
         assert len(jira.comments) == 0
+
+
+# ---------------------------------------------------------------------------
+# Compact mode
+# ---------------------------------------------------------------------------
+
+
+class TestCompactMode:
+
+    @staticmethod
+    def _enable_compact(sync_mod, monkeypatch):
+        monkeypatch.setattr(sync_mod, "COMPACT", True)
+        for attr in ("GREEN", "YELLOW", "RED", "BLUE", "BOLD", "RESET"):
+            monkeypatch.setattr(sync_mod, attr, "")
+        gs = sync_mod.google_sheets
+        monkeypatch.setattr(gs, "YELLOW", "")
+        monkeypatch.setattr(gs, "RESET", "")
+
+    def test_compact_strips_ansi(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """Compact mode output contains no ANSI escape sequences."""
+        self._enable_compact(sync_mod, monkeypatch)
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        out = capsys.readouterr().out
+        assert "\033[" not in out
+
+    def test_compact_new_items_one_line_each(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """In compact mode, each new item produces exactly one display line."""
+        self._enable_compact(sync_mod, monkeypatch)
+        monkeypatch.setattr(sync_mod, "DRY_RUN", True)
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1),
+            github_item(2),
+            github_item(3),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch)
+
+        jira = JiraAPIMock()
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        out = capsys.readouterr().out
+        item_lines = [l for l in out.splitlines() if l.strip().startswith(("1.", "2.", "3."))]
+        assert len(item_lines) == 3
+
+    def test_compact_summary_condensed(self, sync_mod, tmp_path, monkeypatch, capsys):
+        """In compact mode, the summary is a single DONE line."""
+        self._enable_compact(sync_mod, monkeypatch)
+        write_config(tmp_path)
+        write_github_data(tmp_path, [
+            github_item(1, board_status="\U0001f3d7 In progress"),
+        ])
+        SheetsMock.install(sync_mod, monkeypatch, initial_rows=[
+            _existing_sheet_row(1, "MTA-200"),
+        ])
+
+        jira = JiraAPIMock()
+        jira.add_issue("MTA-200", status="In Progress")
+
+        with patch("urllib.request.urlopen", side_effect=jira.handle):
+            sync_mod.main()
+
+        out = capsys.readouterr().out
+        done_lines = [l for l in out.splitlines() if l.startswith("DONE")]
+        assert len(done_lines) == 1
+        assert "items=" in done_lines[0]
+        assert "tracked=" in done_lines[0]

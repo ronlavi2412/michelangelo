@@ -17,6 +17,7 @@ Usage:
   python3 scripts/fetch-github-project-issues.py   # Step 1: fetch GH data
   python3 scripts/sync-github-to-jira.py            # Step 2: sync to Jira
   python3 scripts/sync-github-to-jira.py --dry-run  # Preview without changes
+  python3 scripts/sync-github-to-jira.py --compact  # Condensed output (for LLM agents)
   python3 scripts/sync-github-to-jira.py --approve all       # Non-interactive: approve all
   python3 scripts/sync-github-to-jira.py --approve 1,3,5     # Non-interactive: approve specific
 """
@@ -50,6 +51,7 @@ JIRA_AGILE_API = ""
 _github_pat: str = ""
 
 DRY_RUN = "--dry-run" in sys.argv
+COMPACT = "--compact" in sys.argv
 
 APPROVE = None
 if "--approve" in sys.argv:
@@ -57,7 +59,7 @@ if "--approve" in sys.argv:
     if idx + 1 < len(sys.argv):
         APPROVE = sys.argv[idx + 1]
     else:
-        print("\033[91mERROR:\033[0m --approve requires a value: 'all', 'none', or comma-separated numbers (e.g., '1,3,5')")
+        print("ERROR: --approve requires a value: 'all', 'none', or comma-separated numbers (e.g., '1,3,5')")
         sys.exit(1)
 
 # Module-level state (set in main)
@@ -66,13 +68,14 @@ _sync_config: dict = {}
 _sheets_ws = None       # gspread Worksheet (or None if not configured)
 _sheets_rows: list = [] # cached sheet rows (list of dicts)
 
-# ANSI colors
-GREEN = "\033[92m"
-YELLOW = "\033[93m"
-RED = "\033[91m"
-BLUE = "\033[94m"
-BOLD = "\033[1m"
-RESET = "\033[0m"
+# ANSI colors (disabled when stdout is not a TTY or --compact is set)
+_USE_COLOR = sys.stdout.isatty() and not COMPACT
+GREEN = "\033[92m" if _USE_COLOR else ""
+YELLOW = "\033[93m" if _USE_COLOR else ""
+RED = "\033[91m" if _USE_COLOR else ""
+BLUE = "\033[94m" if _USE_COLOR else ""
+BOLD = "\033[1m" if _USE_COLOR else ""
+RESET = "\033[0m" if _USE_COLOR else ""
 
 
 # --- Jira REST API ---
@@ -144,7 +147,7 @@ def jira_request(
                 return None
             if e.code == 429 and attempt < max_retries:
                 delay = 5 * (2 ** attempt)
-                print(f"\033[93m  Rate limited (429), retrying in {delay}s (attempt {attempt + 1}/{max_retries})...\033[0m")
+                print(f"{YELLOW}  Rate limited (429), retrying in {delay}s (attempt {attempt + 1}/{max_retries})...{RESET}")
                 time.sleep(delay)
                 req = urllib.request.Request(url, data=body, headers=headers, method=method)
                 continue
@@ -152,7 +155,7 @@ def jira_request(
         except urllib.error.URLError as e:
             if attempt < max_retries:
                 delay = 5 * (2 ** attempt)
-                print(f"\033[93m  Connection error, retrying in {delay}s (attempt {attempt + 1}/{max_retries})...\033[0m")
+                print(f"{YELLOW}  Connection error, retrying in {delay}s (attempt {attempt + 1}/{max_retries})...{RESET}")
                 time.sleep(delay)
                 req = urllib.request.Request(url, data=body, headers=headers, method=method)
                 continue
@@ -794,13 +797,18 @@ def process_new_items(items: list[dict], config: dict,
         target_sprint = resolve_jira_sprint_name(item, config)
         sprint_str = f"{gh_sprint} -> {target_sprint}" if gh_sprint and target_sprint else (gh_sprint or "n/a")
 
-        print(f"  {BOLD}{i}.{RESET} [{repo_short}#{item['number']}] {item['title'][:65]}")
-        print(f"     {item['url']}")
-        print(f"     GH:   Engineer: {eng_name} ({eng_login or '?'}) | Board: {board_status or 'n/a'} | Labels: {gh_label_str}")
-        qa_suffix = f" | QA Contact: {jira_qa_display}" if jira_qa_display else ""
-        print(f"     Jira: {jira_type} | Status: {target_jira_status} | Assignee: {jira_assignee_display}{qa_suffix} | Priority: {priority_str} | Size: {size_str}")
-        print(f"           Labels: {jira_label_str} | Components: {components_str} | fixVersion: {milestone_str} | Sprint: {sprint_str}")
-        print()
+        if COMPACT:
+            qa_tag = f" QA:{jira_qa_display}" if jira_qa_display else ""
+            pts_tag = f" {points}pts" if points else ""
+            print(f"  {i}. {repo_short}#{item['number']} {jira_type} {jira_assignee_display}{qa_tag} [{board_status or '?'}]->{target_jira_status}{pts_tag}")
+        else:
+            print(f"  {BOLD}{i}.{RESET} [{repo_short}#{item['number']}] {item['title'][:65]}")
+            print(f"     {item['url']}")
+            print(f"     GH:   Engineer: {eng_name} ({eng_login or '?'}) | Board: {board_status or 'n/a'} | Labels: {gh_label_str}")
+            qa_suffix = f" | QA Contact: {jira_qa_display}" if jira_qa_display else ""
+            print(f"     Jira: {jira_type} | Status: {target_jira_status} | Assignee: {jira_assignee_display}{qa_suffix} | Priority: {priority_str} | Size: {size_str}")
+            print(f"           Labels: {jira_label_str} | Components: {components_str} | fixVersion: {milestone_str} | Sprint: {sprint_str}")
+            print()
 
         rows.append({
             "i": i, "issue": f"[{repo_short}#{item['number']}]({item['url']})",
@@ -1610,6 +1618,16 @@ def process_sprint_audit(config: dict, gh_items: list[dict],
 
 # --- Main ---
 
+_COMPACT_KEYWORDS = ("CREATED", "STATUS", "FIXED", "CLOSED", "LINKED", "SPRINT",
+                     "REMOVED", "ARCHIVED", "FAILED", "ERROR", "MISMATCH",
+                     "ORPHAN", "WOULD", "DRIFT", "EPIC")
+
+
+def _filter_actions(actions: list[str]) -> list[str]:
+    if not COMPACT:
+        return actions
+    return [a for a in actions if any(kw in a for kw in _COMPACT_KEYWORDS)]
+
 
 def main():
     # Load config
@@ -1640,12 +1658,16 @@ def main():
     gh_data = load_json(GH_DATA_FILE)
     items = gh_data.get("items", [])
 
-    if DRY_RUN:
+    if DRY_RUN and not COMPACT:
         print(f"{YELLOW}=== DRY RUN MODE (no changes will be made) ==={RESET}\n")
 
-    print(f"{BOLD}=== GITHUB-TO-JIRA SYNC ==={RESET}")
-    print(f"GitHub items: {len(items)} | Source: {gh_data.get('source', '?')}")
-    print(f"Fetched at: {gh_data.get('fetched_at', '?')}")
+    if COMPACT:
+        mode = " DRY-RUN" if DRY_RUN else ""
+        print(f"SYNC{mode} items={len(items)}")
+    else:
+        print(f"{BOLD}=== GITHUB-TO-JIRA SYNC ==={RESET}")
+        print(f"GitHub items: {len(items)} | Source: {gh_data.get('source', '?')}")
+        print(f"Fetched at: {gh_data.get('fetched_at', '?')}")
 
     # Load credentials
     global _jira_creds, _sync_config, _sheets_ws, _sheets_rows, _sprint_id_cache
@@ -1667,54 +1689,65 @@ def main():
                                     jira_base_url=JIRA_BASE)
     _sheets_rows = google_sheets.read_all_rows(_sheets_ws)
     archived_ids = google_sheets.load_archived_ids(_sheets_ws)
-    print(f"Google Sheets: loaded {len(_sheets_rows)} tracked pairs, {len(archived_ids)} archived")
-    print()
+    if not COMPACT:
+        print(f"Google Sheets: loaded {len(_sheets_rows)} tracked pairs, {len(archived_ids)} archived")
+        print()
 
     # Categorize
-    print(f"{BLUE}Categorizing items...{RESET}")
+    if not COMPACT:
+        print(f"{BLUE}Categorizing items...{RESET}")
     categories = categorize_items(items, _sheets_rows, config, archived_ids)
 
-    print(f"  Tracked (in Google Sheet): {len(categories['tracked'])}")
-    print(f"  Linked (Jira key in GH description): {len(categories['linked'])}")
-    print(f"  New (no Jira ticket): {len(categories['new'])}")
-    print()
+    if COMPACT:
+        print(f"tracked={len(categories['tracked'])} linked={len(categories['linked'])} new={len(categories['new'])}")
+    else:
+        print(f"  Tracked (in Google Sheet): {len(categories['tracked'])}")
+        print(f"  Linked (Jira key in GH description): {len(categories['linked'])}")
+        print(f"  New (no Jira ticket): {len(categories['new'])}")
+        print()
 
     all_actions = []
 
     # Process linked items (assign engineer)
     if categories["linked"]:
-        print(f"{BOLD}--- Processing Linked Items ---{RESET}")
+        if not COMPACT:
+            print(f"{BOLD}--- Processing Linked Items ---{RESET}")
         actions = process_linked_items(
             categories["linked"], config, _sheets_rows, DRY_RUN
         )
         all_actions.extend(actions)
-        for a in actions:
+        for a in _filter_actions(actions):
             print(a)
-        print()
+        if not COMPACT:
+            print()
 
     # Process status sync for tracked items
     if categories["tracked"]:
-        print(f"{BOLD}--- Status Sync (Tracked Items) ---{RESET}")
+        if not COMPACT:
+            print(f"{BOLD}--- Status Sync (Tracked Items) ---{RESET}")
         actions = process_status_sync(categories["tracked"], config)
         if actions:
             all_actions.extend(actions)
-            for a in actions:
+            for a in _filter_actions(actions):
                 print(a)
-        else:
+        elif not COMPACT:
             print(f"  {GREEN}All statuses in sync{RESET}")
-        print()
+        if not COMPACT:
+            print()
 
     # Field audit for tracked items
     drift_count = 0
     if categories["tracked"]:
-        print(f"{BOLD}--- Field Audit (Tracked Items) ---{RESET}")
+        if not COMPACT:
+            print(f"{BOLD}--- Field Audit (Tracked Items) ---{RESET}")
         audit_actions, drift_count, _, drift_fixed = audit_tracked_fields(
             categories["tracked"], config, dry_run=DRY_RUN
         )
         all_actions.extend(audit_actions)
-        for a in audit_actions:
+        for a in _filter_actions(audit_actions):
             print(a)
-        print()
+        if not COMPACT:
+            print()
 
     # Close orphaned items (tracked in sheet but off the board and closed on GitHub)
     orphan_closed = 0
@@ -1722,43 +1755,49 @@ def main():
     if github_pat:
         global _github_pat
         _github_pat = github_pat
-        print(f"{BOLD}--- Orphan Closure (Closed Issues Off Board) ---{RESET}")
+        if not COMPACT:
+            print(f"{BOLD}--- Orphan Closure (Closed Issues Off Board) ---{RESET}")
         orphan_actions = process_orphan_closure(items, _sheets_rows, config, DRY_RUN)
         if orphan_actions:
             all_actions.extend(orphan_actions)
-            for a in orphan_actions:
+            for a in _filter_actions(orphan_actions):
                 print(a)
             orphan_closed = sum(1 for a in orphan_actions if "CLOSED" in a or "ALREADY" in a)
-        else:
+        elif not COMPACT:
             print(f"  {GREEN}No orphans to close{RESET}")
-        print()
-    else:
+        if not COMPACT:
+            print()
+    elif not COMPACT:
         print(f"  {YELLOW}SKIP{RESET} Orphan closure: GITHUB_PAT not set")
         print()
 
     # Remove tracked rows whose Jira ticket was closed as Duplicate
     dup_removed = 0
-    print(f"{BOLD}--- Duplicate Cleanup ---{RESET}")
+    if not COMPACT:
+        print(f"{BOLD}--- Duplicate Cleanup ---{RESET}")
     dup_actions, dup_removed = process_duplicate_cleanup(_sheets_rows, DRY_RUN)
     if dup_actions:
         all_actions.extend(dup_actions)
-        for a in dup_actions:
+        for a in _filter_actions(dup_actions):
             print(a)
-    else:
+    elif not COMPACT:
         print(f"  {GREEN}No closed duplicates{RESET}")
-    print()
+    if not COMPACT:
+        print()
 
     # Archive remaining closed rows to a separate tab
     archived_count = 0
-    print(f"{BOLD}--- Archive Closed ---{RESET}")
+    if not COMPACT:
+        print(f"{BOLD}--- Archive Closed ---{RESET}")
     archive_actions, archived_count = process_archive_closed(_sheets_rows, config, DRY_RUN)
     if archive_actions:
         all_actions.extend(archive_actions)
-        for a in archive_actions:
+        for a in _filter_actions(archive_actions):
             print(a)
-    else:
+    elif not COMPACT:
         print(f"  {GREEN}No closed issues to archive{RESET}")
-    print()
+    if not COMPACT:
+        print()
 
     # Update Google Sheet rows for all tracked items
     if not DRY_RUN:
@@ -1803,16 +1842,18 @@ def main():
                     pending_updates.append((idx + 2, board_status, jira_status, update_fields))
                     break
         updated_count = google_sheets.batch_update_pairs(_sheets_ws, pending_updates)
-        if updated_count:
+        if updated_count and not COMPACT:
             print(f"  Google Sheets: updated {updated_count} existing rows")
 
     # Sprint audit (reverse check: Jira sprint -> GitHub)
-    print(f"{BOLD}--- Sprint Audit (Jira -> GitHub) ---{RESET}")
+    if not COMPACT:
+        print(f"{BOLD}--- Sprint Audit (Jira -> GitHub) ---{RESET}")
     audit_actions = process_sprint_audit(config, items, _sheets_rows)
     all_actions.extend(audit_actions)
-    for a in audit_actions:
+    for a in _filter_actions(audit_actions):
         print(a)
-    print()
+    if not COMPACT:
+        print()
 
     # Process new items (user approval required)
     created_count = 0
@@ -1822,20 +1863,23 @@ def main():
             categories["new"], config, _sheets_rows, DRY_RUN, APPROVE
         )
         all_actions.extend(actions)
-        for a in actions:
+        for a in _filter_actions(actions):
             print(a)
-        print()
+        if not COMPACT:
+            print()
 
     # Link child issues to parent Epics
-    print(f"{BOLD}--- Epic Linking ---{RESET}")
+    if not COMPACT:
+        print(f"{BOLD}--- Epic Linking ---{RESET}")
     link_actions = process_epic_linking(items, config, DRY_RUN)
     if link_actions:
         all_actions.extend(link_actions)
-        for a in link_actions:
+        for a in _filter_actions(link_actions):
             print(a)
-    else:
+    elif not COMPACT:
         print(f"  {GREEN}No new links needed{RESET}")
-    print()
+    if not COMPACT:
+        print()
 
     # Sort sheet after all modifications (tracked updates + new items)
     if not DRY_RUN and _sheets_ws:
@@ -1846,28 +1890,42 @@ def main():
     jira_cfg = config.get("jira", {})
     engineers = config.get("engineers", {})
 
-    print(f"\n{BOLD}=== SYNC SUMMARY ==={RESET}")
-    print(f"  GitHub items processed: {len(items)}")
-    eng = gh_data.get("engineers", {})
-    for login, count in eng.items():
-        name = engineers.get(login, {}).get("name", login)
-        print(f"    {name} ({login}): {count}")
-    print(f"  Linked (assigned engineer): {len(categories['linked'])}")
-    print(f"  Tracked (status synced): {len(categories['tracked'])}")
-    print(f"  New tickets created: {created_count}")
-    print(f"  Skipped (user declined): {skipped_count}")
-    if drift_count:
-        if DRY_RUN:
-            print(f"  Field drift detected: {drift_count} items")
-        else:
-            print(f"  Field drift fixed: {drift_fixed}/{drift_count} items")
-    if orphan_closed:
-        print(f"  Orphans closed: {orphan_closed}")
-    if dup_removed:
-        print(f"  Duplicates removed: {dup_removed}")
-    if archived_count:
-        print(f"  Archived (closed): {archived_count}")
-    print(f"  Jira board: {jira_cfg.get('board_id', 'n/a')}")
+    if COMPACT:
+        parts = [f"DONE items={len(items)} linked={len(categories['linked'])}",
+                 f"tracked={len(categories['tracked'])} created={created_count}",
+                 f"skipped={skipped_count}"]
+        if drift_count:
+            parts.append(f"drift={drift_count}")
+        if orphan_closed:
+            parts.append(f"orphans={orphan_closed}")
+        if dup_removed:
+            parts.append(f"dups={dup_removed}")
+        if archived_count:
+            parts.append(f"archived={archived_count}")
+        print(" ".join(parts))
+    else:
+        print(f"\n{BOLD}=== SYNC SUMMARY ==={RESET}")
+        print(f"  GitHub items processed: {len(items)}")
+        eng = gh_data.get("engineers", {})
+        for login, count in eng.items():
+            name = engineers.get(login, {}).get("name", login)
+            print(f"    {name} ({login}): {count}")
+        print(f"  Linked (assigned engineer): {len(categories['linked'])}")
+        print(f"  Tracked (status synced): {len(categories['tracked'])}")
+        print(f"  New tickets created: {created_count}")
+        print(f"  Skipped (user declined): {skipped_count}")
+        if drift_count:
+            if DRY_RUN:
+                print(f"  Field drift detected: {drift_count} items")
+            else:
+                print(f"  Field drift fixed: {drift_fixed}/{drift_count} items")
+        if orphan_closed:
+            print(f"  Orphans closed: {orphan_closed}")
+        if dup_removed:
+            print(f"  Duplicates removed: {dup_removed}")
+        if archived_count:
+            print(f"  Archived (closed): {archived_count}")
+        print(f"  Jira board: {jira_cfg.get('board_id', 'n/a')}")
 
 
 if __name__ == "__main__":

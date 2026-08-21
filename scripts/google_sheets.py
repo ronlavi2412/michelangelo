@@ -19,11 +19,16 @@ Sheet columns:
 """
 
 import re
+import sys
 
 import gspread
 from google.oauth2.service_account import Credentials
 
 from datetime import datetime, timezone
+
+_USE_COLOR = sys.stdout.isatty()
+YELLOW = "\033[93m" if _USE_COLOR else ""
+RESET = "\033[0m" if _USE_COLOR else ""
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
@@ -55,7 +60,7 @@ def load_sheet(sheet_id: str, creds_path: str, sheet_name: str = "Sheet1") -> gs
         spreadsheet = client.open_by_key(sheet_id)
         return spreadsheet.worksheet(sheet_name)
     except Exception as e:
-        print(f"\033[93mWARN:\033[0m Google Sheets: failed to load sheet: {e}")
+        print(f"{YELLOW}WARN:{RESET} Google Sheets: failed to load sheet: {e}")
         return None
 
 
@@ -65,7 +70,7 @@ def read_all_rows(worksheet: gspread.Worksheet) -> list[dict]:
         records = worksheet.get_all_records()
         return records
     except Exception as e:
-        print(f"\033[93mWARN:\033[0m Google Sheets: failed to read rows: {e}")
+        print(f"{YELLOW}WARN:{RESET} Google Sheets: failed to read rows: {e}")
         return []
 
 
@@ -86,7 +91,7 @@ def load_archived_ids(main_ws: gspread.Worksheet) -> set[str]:
     except gspread.exceptions.WorksheetNotFound:
         return set()
     except Exception as e:
-        print(f"\033[93mWARN:\033[0m Google Sheets: failed to load archived IDs: {e}")
+        print(f"{YELLOW}WARN:{RESET} Google Sheets: failed to load archived IDs: {e}")
         return set()
 
 
@@ -118,7 +123,7 @@ def append_pair(worksheet: gspread.Worksheet, github_id: str, jira_key: str,
         worksheet.append_row(row, value_input_option="USER_ENTERED")
         return True
     except Exception as e:
-        print(f"\033[93mWARN:\033[0m Google Sheets: failed to append row: {e}")
+        print(f"{YELLOW}WARN:{RESET} Google Sheets: failed to append row: {e}")
         return False
 
 
@@ -148,7 +153,7 @@ def update_pair(worksheet: gspread.Worksheet, row_index: int,
         worksheet.batch_update(updates, value_input_option="USER_ENTERED")
         return True
     except Exception as e:
-        print(f"\033[93mWARN:\033[0m Google Sheets: failed to update row {row_index}: {e}")
+        print(f"{YELLOW}WARN:{RESET} Google Sheets: failed to update row {row_index}: {e}")
         return False
 
 
@@ -183,7 +188,7 @@ def batch_update_pairs(worksheet: gspread.Worksheet,
         worksheet.batch_update(all_cells, value_input_option="USER_ENTERED")
         return len(updates)
     except Exception as e:
-        print(f"\033[93mWARN:\033[0m Google Sheets: batch update failed ({len(updates)} rows): {e}")
+        print(f"{YELLOW}WARN:{RESET} Google Sheets: batch update failed ({len(updates)} rows): {e}")
         return 0
 
 
@@ -213,7 +218,7 @@ def delete_rows(worksheet: gspread.Worksheet, row_indices: list[int]) -> int:
         worksheet.spreadsheet.batch_update({"requests": requests})
         return len(row_indices)
     except Exception as e:
-        print(f"\033[93mWARN:\033[0m Google Sheets: failed to delete {len(row_indices)} rows: {e}")
+        print(f"{YELLOW}WARN:{RESET} Google Sheets: failed to delete {len(row_indices)} rows: {e}")
         return 0
 
 
@@ -244,7 +249,7 @@ def archive_rows(main_ws: gspread.Worksheet, row_indices: list[int],
         delete_rows(main_ws, row_indices)
         return len(row_data_list)
     except Exception as e:
-        print(f"\033[93mWARN:\033[0m Google Sheets: failed to archive rows: {e}")
+        print(f"{YELLOW}WARN:{RESET} Google Sheets: failed to archive rows: {e}")
         return 0
 
 
@@ -254,7 +259,7 @@ def sort_by_updated_at(worksheet: gspread.Worksheet) -> None:
         worksheet.sort((_col("updated_at"), "des"))
         print("  Google Sheets: sorted by updated_at (newest first)")
     except Exception as e:
-        print(f"\033[93mWARN:\033[0m Google Sheets: failed to sort: {e}")
+        print(f"{YELLOW}WARN:{RESET} Google Sheets: failed to sort: {e}")
 
 
 def refresh_links(worksheet: gspread.Worksheet, github_org: str, jira_base_url: str) -> None:
@@ -293,7 +298,7 @@ def refresh_links(worksheet: gspread.Worksheet, github_org: str, jira_base_url: 
             worksheet.batch_update(updates, value_input_option="USER_ENTERED")
             print(f"  Google Sheets: restored hyperlinks for {len(updates)} cells")
     except Exception as e:
-        print(f"\033[93mWARN:\033[0m Google Sheets: failed to refresh links: {e}")
+        print(f"{YELLOW}WARN:{RESET} Google Sheets: failed to refresh links: {e}")
 
 
 def ensure_header(worksheet: gspread.Worksheet,
@@ -319,4 +324,4 @@ def ensure_header(worksheet: gspread.Worksheet,
             if github_org and jira_base_url:
                 refresh_links(worksheet, github_org, jira_base_url)
     except Exception as e:
-        print(f"\033[93mWARN:\033[0m Google Sheets: failed to ensure header: {e}")
+        print(f"{YELLOW}WARN:{RESET} Google Sheets: failed to ensure header: {e}")

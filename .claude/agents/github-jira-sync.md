@@ -6,119 +6,26 @@ model: sonnet
 
 # GitHub-to-Jira Sync Agent
 
-## Purpose
-
-One-way sync from GitHub (konveyor org) to Jira (MTA project) for team engineers configured in `config.json`. Creates Jira tickets for GitHub issues that have no tracker, detects existing Jira tickets linked in GitHub descriptions, syncs statuses, assigns engineers, and adds everything to the Sprint.
+One-way sync from GitHub (konveyor org) to Jira (MTA project). Engineers, repos, status mappings, and field IDs are all configured in `config.json` — the scripts handle everything.
 
 **CRITICAL: Always ask the user before creating new Jira tickets.**
 
-## Architecture
-
-This sync uses **two Python scripts** that handle everything via REST APIs directly (no MCP dependency):
-
-1. `scripts/fetch-github-project-issues.py` - Fetches GitHub Projects v2 data via GraphQL API
-2. `scripts/sync-github-to-jira.py` - Handles all Jira operations via REST API (search, create, edit, transitions)
-
 ## How to Execute
 
-When the user triggers `/sync` or asks to sync GitHub to Jira, run these two commands sequentially:
+Run these two commands sequentially:
 
 ```bash
 python3 scripts/fetch-github-project-issues.py
-python3 scripts/sync-github-to-jira.py
+python3 scripts/sync-github-to-jira.py --compact
 ```
 
 For a preview without making changes:
+
 ```bash
 python3 scripts/fetch-github-project-issues.py
-python3 scripts/sync-github-to-jira.py --dry-run
+python3 scripts/sync-github-to-jira.py --compact --dry-run
 ```
 
-The sync script is **interactive** - it will display proposed new Jira tickets and ask the user to approve them by entering numbers (e.g., "1,3,5", "all", or "none").
+The `--compact` flag produces condensed output optimized for agent consumption (no ANSI codes, 1-line-per-item display, filtered action lines).
 
-## What the Scripts Do
-
-### Step 1: fetch-github-project-issues.py
-- Queries GitHub Projects v2 (konveyor org, project 67) via GraphQL
-- Gets board statuses (🏗 In progress, 🔖 Ready, 📋 Backlog) and sprint info
-- Excludes ✅ Done items (already completed)
-- Runs supplementary REST search for active work not on the board
-- Parses Jira references from issue descriptions (MTA-xxx, MTV-xxx, Jira URLs)
-- Output: `data/sync/github-project-issues.json`
-
-### Step 2: sync-github-to-jira.py
-- **Categorizes** each GitHub item:
-  - **Linked**: Has Jira key in GH description → assigns engineer in Jira
-  - **Mapped**: Already in mapping.json → syncs status
-  - **Jira match**: Found via JQL search → adds to mapping
-  - **New**: No Jira ticket → presents for user approval
-- **Creates** approved Jira tickets in MTA project with:
-  - Summary: `[tackle2-ui#1234] Issue title`
-  - Labels: `github-sync`, `konveyor`
-  - Assignee: Scott or Radek
-  - Sprint: when configured
-- **Saves** mapping to `data/sync/mapping.json`
-
-## Engineer Mapping
-
-Engineer mappings are defined in `config.json` under the `engineers` key. Each entry maps a GitHub username to a display name and Jira account ID.
-
-## Jira Configuration
-
-- **Project**: MTA (Migration Toolkit for Applications)
-- **Issue Types**: Bug (10016), Story (10009)
-- **Sprint Field**: customfield_10020
-- **Sprint**: Configured via `sprint_name` in `config.json`
-- **Sprint Board**: MTV board 11806 (cross-project sprint)
-
-## Board Status Mapping
-
-| GitHub Board Status | Jira Status |
-|--------------------|-------------|
-| 📋 Backlog | To Do |
-| 🔖 Ready | To Do |
-| 🏗 In progress | In Progress |
-| ✅ Done | Done (excluded from sync) |
-
-## Issue Type Logic
-
-| GitHub Signal | Jira Type |
-|---------------|-----------|
-| Label contains "bug" (e.g., kind/bug) | Bug |
-| Label contains "enhancement", "feature" | Story |
-| Label contains "cleanup", "tech-debt" | Story |
-| Standalone PR (no linked issue) | Story |
-| Default (no label signal) | Story |
-
-## Configuration Files
-
-| File | Purpose |
-|------|---------|
-| `data/sync/github-project-issues.json` | Fetched GitHub data (regenerated each run) |
-| `data/sync/mapping.json` | Persistent GitHub→Jira ID mapping |
-| `data/sync/status-mapping.json` | Status mapping, sprint config, engineer IDs |
-
-## Sprint Assignment
-
-Once your sprint is created in Jira:
-1. Find the sprint ID from a Jira issue in that sprint
-2. Set `jira_sprint_id` in `data/sync/status-mapping.json`
-3. New tickets will automatically be assigned to the sprint
-
-## De-duplication Strategy
-
-1. **Jira links in GitHub description**: Parse for MTA-xxx, MTV-xxx, OCPBUGS-xxx, and Jira Cloud URLs (*.atlassian.net)
-2. **mapping.json**: Exact match on GitHub URL
-3. **Jira JQL search**: `project = MTA AND summary ~ "[tackle2-ui#XXXX]"` or `labels = "github-sync"`
-4. **User confirmation**: Interactive approval for all new tickets
-
-## Error Handling
-
-| Error | Action |
-|-------|--------|
-| GITHUB_PAT missing/expired | Script exits with clear error |
-| JIRA_API_TOKEN missing | Script exits with clear error |
-| GitHub API rate limit | Reports partial results |
-| Jira API error on create | Reports per-item, continues with others |
-| Jira transition unavailable | Logs warning, skips transition |
-| Sprint not configured | Creates ticket without sprint, warns |
+The sync script is **interactive** — it displays proposed new Jira tickets and asks the user to approve them by entering numbers (e.g., "1,3,5", "all", or "none").

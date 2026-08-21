@@ -47,12 +47,13 @@ def load_config() -> dict:
 
 VERBOSE = "--verbose" in sys.argv or "-v" in sys.argv
 
-# ANSI colors
-GREEN = "\033[92m"
-YELLOW = "\033[93m"
-RED = "\033[91m"
-BLUE = "\033[94m"
-RESET = "\033[0m"
+# ANSI colors (disabled when stdout is not a TTY)
+_USE_COLOR = sys.stdout.isatty()
+GREEN = "\033[92m" if _USE_COLOR else ""
+YELLOW = "\033[93m" if _USE_COLOR else ""
+RED = "\033[91m" if _USE_COLOR else ""
+BLUE = "\033[94m" if _USE_COLOR else ""
+RESET = "\033[0m" if _USE_COLOR else ""
 
 
 def log(msg: str, level: str = "INFO"):
